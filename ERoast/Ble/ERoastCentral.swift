@@ -269,7 +269,7 @@ final class ERoastCentral: NSObject, ObservableObject {
             send(Modbus.readRequest(start: start, count: count))
             timeoutTask = Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .seconds(timeout))
-                self?.failPendingRead(id: id)
+                self?.failPendingRead(with: ClientError.timeout, id: id)
             }
         }
     }
@@ -362,7 +362,7 @@ final class ERoastCentral: NSObject, ObservableObject {
         pending.continuation.resume(returning: registers)
     }
 
-    private func failPendingRead(id: UUID? = nil, with error: Error) {
+    private func failPendingRead(with error: Error, id: UUID? = nil) {
         guard let pending = pendingRead else { return }
         if let id, pending.id != id { return }
         pendingRead = nil
@@ -410,7 +410,7 @@ final class ERoastCentral: NSObject, ObservableObject {
     // MARK: - 蓝牙状态处理
 
     nonisolated static func matches(name: String) -> Bool {
-        name.trimmingCharacters(in: .whitespaces).uppercased().hasPrefix(namePrefix)
+        name.trimmingCharacters(in: .whitespaces).uppercased().hasPrefix(ERoastConfig.namePrefix)
     }
 
     private func handleState(_ state: CBManagerState) {
@@ -483,7 +483,7 @@ final class ERoastCentral: NSObject, ObservableObject {
         }
         writeChar = writable
         notifyChar = notifiable
-        peripheral.setNotifyValue(true, for: notifiable)
+        peripheral?.setNotifyValue(true, for: notifiable)
     }
 
     private func handleNotificationState(_ characteristic: CBCharacteristic) {
