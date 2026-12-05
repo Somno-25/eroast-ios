@@ -101,6 +101,7 @@ final class ERoastCentral: NSObject, ObservableObject {
     private var timeoutTask: Task<Void, Never>?
     private var scanTimeoutTask: Task<Void, Never>?
     private var connectTimeoutTask: Task<Void, Never>?
+    private var connectAttemptID = UUID()
     private var discoveryTask: Task<Void, Never>?
     private var settingsObserver: NSObjectProtocol?
 
@@ -196,6 +197,8 @@ final class ERoastCentral: NSObject, ObservableObject {
         let duration = ERoastConfig.scanDuration
         scanTimeoutTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(duration))
+            // 被取消的旧计时器不能去停掉新一轮搜索
+            guard !Task.isCancelled else { return }
             self?.stopScan()
         }
     }
@@ -289,9 +292,13 @@ final class ERoastCentral: NSObject, ObservableObject {
     private func startConnectTimer() {
         connectTimeoutTask?.cancel()
         let timeout = ERoastConfig.connectTimeout
+        let attempt = UUID()
+        connectAttemptID = attempt
         connectTimeoutTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(timeout))
-            guard let self, self.stage != nil else { return }
+            // 被取消的任务不会停在这里，会继续往下执行；必须先确认自己没有被取消，
+            // 而且仍然是这一次连接，否则会把刚连上的设备误判成超时并断开。
+            guard !Task.isCancelled, let self, self.connectAttemptID == attempt, self.stage != nil else { return }
             self.fail("\(Int(timeout)) 秒内没有连上（停在「\(self.stageText)」）。"
                 + "请确认烘豆机已通电，并且没有连着其他手机或 app，然后重试。")
         }
