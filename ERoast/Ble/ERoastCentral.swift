@@ -31,7 +31,8 @@ enum ClientError: Error, Equatable {
 
 /// 蓝牙相关常量。放在类外，系统回调里也能直接用。
 enum ERoastConfig {
-    static let serviceUUID = CBUUID(string: "FFE0")
+    /// 可能的服务 UUID：实机是 FFF 开头（写入特征 0000FFF3-…），官方代码的默认值里还出现过 FFE0
+    static let serviceUUIDs = [CBUUID(string: "FFF0"), CBUUID(string: "FFE0")]
     static let namePrefix = "E-METER"
     static let scanDuration: TimeInterval = 12
     static let connectTimeout: TimeInterval = 30
@@ -187,7 +188,7 @@ final class ERoastCentral: NSObject, ObservableObject {
             link = .scanning
         }
         // 已经被系统连着的设备也要列出来（例如从后台回来之后）
-        for known in central.retrieveConnectedPeripherals(withServices: [ERoastConfig.serviceUUID]) {
+        for known in central.retrieveConnectedPeripherals(withServices: ERoastConfig.serviceUUIDs) {
             if let name = known.name, Self.matches(name: name) {
                 devices.append(DiscoveredDevice(id: known.identifier, name: name, rssi: 0))
             }
@@ -572,15 +573,15 @@ final class ERoastCentral: NSObject, ObservableObject {
                 guard let self, self.stage == .discoveringServices, let peripheral = self.peripheral else { return }
                 if attempts >= 2 {
                     self.fail(self.discoveryStep == .services
-                        ? "设备已连上，但没有回应读取服务的请求。可以在 iPhone 的「设置 → 蓝牙」里忽略这台设备后重试。"
+                        ? "设备已连上，但没有提供任何蓝牙服务。可以在 iPhone 的「设置 → 蓝牙」里忽略这台设备，并开关一次蓝牙后重试。"
                         : "设备已连上，但没有回应读取数据通道的请求。可以在 iPhone 的「设置 → 蓝牙」里忽略这台设备后重试。")
                     return
                 }
                 attempts += 1
                 switch self.discoveryStep {
                 case .services:
-                    self.appendLog(attempts == 1 ? "读取 FFE0 服务" : "没有回应，重新读取全部服务")
-                    peripheral.discoverServices(attempts == 1 ? [ERoastConfig.serviceUUID] : nil)
+                    self.appendLog(attempts == 1 ? "读取全部服务" : "没有回应，重新读取服务")
+                    peripheral.discoverServices(nil)
                 case .characteristics:
                     self.appendLog(attempts == 1 ? "读取数据通道" : "没有回应，重新读取数据通道")
                     if let service = self.discoveredService {
@@ -631,13 +632,15 @@ final class ERoastCentral: NSObject, ObservableObject {
             fail("读取服务失败：\(error.localizedDescription)")
             return
         }
-        // 官方 app 的做法：优先用 UUID 含 FFE 的服务
+        // 与官方 app 一致：优先用 UUID 含 FFF 或 FFE 的服务，找不到就用第一个服务。
+        // 实机的写入特征是 0000FFF3-…，所以不能只认 FFE0。
         let services = peripheral.services ?? []
         appendLog(services.isEmpty ? "服务：（无）" : "服务：\(services.map { $0.uuid.uuidString }.joined(separator: ", "))")
-        guard let service = services.first(where: { $0.uuid.uuidString.uppercased().contains("FFE") }) ?? services.first else {
-            // 只读 FFE0 没有结果：改为读取全部服务（由 watchdog 在稍后发出）
-            discoveryStep = .services
-            startDiscoveryWatchdog()
+        guard let service = services.first(where: { service in
+            let uuid = service.uuid.uuidString.uppercased()
+            return uuid.contains("FFF") || uuid.contains("FFE")
+        }) ?? services.first else {
+            // 没有任何服务：等 watchdog 在 8 秒后重读，两次都不行才报错
             return
         }
         discoveredService = service
@@ -651,6 +654,16 @@ final class ERoastCentral: NSObject, ObservableObject {
             return
         }
         let characteristics = service.characteristics ?? []
+        appendLog(characteristics.isEmpty
+            ? "特征：（无）"
+            : "特征：" + characteristics.map { characteristic in
+                var props: [String] = []
+                if characteristic.properties.contains(.write) { props.append("write") }
+                if characteristic.properties.contains(.writeWithoutResponse) { props.append("writeNoResponse") }
+                if characteristic.properties.contains(.notify) { props.append("notify") }
+                if characteristic.properties.contains(.indicate) { props.append("indicate") }
+                return "\(characteristic.uuid.uuidString)[\(props.joined(separator: ","))]"
+            }.joined(separator: ", "))
         let writable = characteristics.first { $0.properties.contains(.write) }
             ?? characteristics.first { $0.properties.contains(.writeWithoutResponse) }
         let notifiable = characteristics.first { $0.properties.contains(.notify) || $0.properties.contains(.indicate) }
@@ -712,9 +725,15 @@ extension ERoastCentral: CBCentralManagerDelegate, CBPeripheralDelegate {
         let rssi = RSSI.intValue
         let id = peripheral.identifier
         guard ERoastCentral.matches(name: localName) else { return }
+        let advertised = ((advertisementData[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID]) ?? [])
+            .map(\.uuidString)
+            .joined(separator: ", ")
         Task { @MainActor [weak self] in
             guard let self else { return }
             let device = DiscoveredDevice(id: id, name: localName, rssi: rssi)
+            if !self.devices.contains(where: { $0.id == id }) {
+                self.appendLog("发现 \(localName) · 信号 \(rssi) dBm · 广播服务：\(advertised.isEmpty ? "（未带）" : advertised)")
+            }
             if let index = self.devices.firstIndex(where: { $0.id == id }) {
                 self.devices[index] = device
             } else {
