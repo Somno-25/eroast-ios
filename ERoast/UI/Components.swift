@@ -153,32 +153,6 @@ struct SettingRow<Control: View>: View {
 
 // MARK: - 底部面板
 
-/// 从底部弹出的面板：背景遮罩、顶部 24pt 圆角。点遮罩或「完成」关闭。
-struct BottomSheet<Content: View>: View {
-    @Binding var isPresented: Bool
-    @ViewBuilder let content: () -> Content
-
-    var body: some View {
-        ZStack(alignment: .bottom) {
-            if isPresented {
-                Color.black
-                    .opacity(0.5)
-                    .ignoresSafeArea()
-                    .onTapGesture { isPresented = false }
-                    .transition(.opacity)
-                content()
-                    .frame(maxWidth: .infinity)
-                    .frame(maxHeight: 720)
-                    .background(Theme.panel)
-                    .clipShape(UnevenRoundedRectangle(topLeadingRadius: 24, topTrailingRadius: 24))
-                    .ignoresSafeArea(edges: .bottom)
-                    .transition(.move(edge: .bottom))
-            }
-        }
-        .animation(.easeOut(duration: 0.25), value: isPresented)
-    }
-}
-
 /// 面板顶部的标题与「完成」
 struct SheetHeader: View {
     let title: String

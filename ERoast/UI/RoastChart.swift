@@ -11,12 +11,14 @@ struct RoastChart: View {
 
     private var xMax: Int {
         let last = max(samples.last?.second ?? 0, curve?.durationSeconds ?? 0)
-        return max(120, last + 10)
+        // 右边留出约 8%，最后一个刻度的文字不会被截断
+        return max(120, Int((Double(last) * 1.08).rounded(.up)))
     }
 
     private var yMax: Double {
         let top = (samples.map(\.beanTemp) + (curve?.temperatures ?? [])).max() ?? 0
-        return max(220, (top + 10) / 10) * 10
+        // 向上取整到 10 ℃
+        return max(220, ((top + 10) / 10).rounded(.down) * 10)
     }
 
     var body: some View {
@@ -52,11 +54,12 @@ struct RoastChart: View {
                 }
             }
 
-            ForEach(events) { event in
+            // 相邻的事件名一上一下错开，离得近也不会叠在一起
+            ForEach(Array(events.enumerated()), id: \.element.id) { index, event in
                 RuleMark(x: .value("时间", event.second))
                     .foregroundStyle(Theme.line2)
                     .lineStyle(StrokeStyle(lineWidth: 1, dash: [2, 3]))
-                    .annotation(position: .top, alignment: .center, spacing: 4) {
+                    .annotation(position: index % 2 == 0 ? .top : .bottom, alignment: .center, spacing: 4) {
                         Text(event.kind.label)
                             .font(Theme.text(10))
                             .foregroundStyle(Theme.fg2)

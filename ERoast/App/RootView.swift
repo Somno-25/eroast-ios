@@ -16,14 +16,10 @@ struct RootView: View {
     }
 
     init() {
-        // 演示模式：按启动参数直接打开要截图的页面
-        switch Demo.screen {
-        case .records, .record: _tab = State(initialValue: .records)
-        default: _tab = State(initialValue: .roast)
+        // 演示模式：按启动参数直接切到要截图的页面
+        if Demo.screen == .records || Demo.screen == .record {
+            _tab = State(initialValue: .records)
         }
-        _showDevices = State(initialValue: Demo.screen == .devices)
-        _showSettings = State(initialValue: Demo.screen == .settings)
-        _showCurves = State(initialValue: Demo.screen == .curves)
     }
 
     var body: some View {
@@ -37,20 +33,29 @@ struct RootView: View {
             }
         }
         .background(Theme.bg.ignoresSafeArea())
-        .overlay {
-            BottomSheet(isPresented: $showDevices) {
-                DeviceSheet(isPresented: $showDevices)
-            }
-            BottomSheet(isPresented: $showSettings) {
-                SettingsSheet(isPresented: $showSettings) {
+        .tint(Theme.fg)
+        // 面板用系统自带的 sheet：由系统负责盖住屏幕底部、避让键盘和文件选择器
+        .sheet(isPresented: $showDevices) {
+            DeviceSheet(isPresented: $showDevices)
+                .presentationCornerRadius(24)
+                .presentationBackground(Theme.panel)
+        }
+        .sheet(isPresented: $showSettings) {
+            SettingsSheet(isPresented: $showSettings) {
+                // 等设置面板收起后再打开设备面板；一个收起的同时打开另一个会被系统忽略
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(500))
                     showDevices = true
                 }
             }
-            BottomSheet(isPresented: $showCurves) {
-                CurveSheet(isPresented: $showCurves)
-            }
+            .presentationCornerRadius(24)
+            .presentationBackground(Theme.panel)
         }
-        .tint(Theme.fg)
+        .sheet(isPresented: $showCurves) {
+            CurveSheet(isPresented: $showCurves)
+                .presentationCornerRadius(24)
+                .presentationBackground(Theme.panel)
+        }
         .onChange(of: scenePhase) { _, phase in
             // 切到后台时先把记录存一份，免得进程被结束后数据丢失
             if phase == .background { central.persistDraft() }
@@ -61,6 +66,16 @@ struct RootView: View {
         }
         .task {
             central.start()
+            // 演示模式：启动后直接打开要截图的面板
+            if let screen = Demo.screen {
+                try? await Task.sleep(for: .milliseconds(700))
+                switch screen {
+                case .settings: showSettings = true
+                case .curves: showCurves = true
+                case .devices: showDevices = true
+                default: break
+                }
+            }
         }
     }
 
