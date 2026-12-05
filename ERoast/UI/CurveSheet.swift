@@ -192,20 +192,8 @@ struct CurveSheet: View {
 
     private func importCurve(_ result: Result<[URL], Error>) {
         do {
-            guard let url = try result.get().first else { return }
-            let scoped = url.startAccessingSecurityScopedResource()
-            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            let data = try Data(contentsOf: url)
-            let curve = try curves.importAlog(data: data, suggestedName: url.lastPathComponent)
-            if central.followState == .active {
-                central.stopFollowing()
-            }
-            central.selectedCurve = curve
-        } catch let error as AlogReader.ReaderError {
-            switch error {
-            case .notText: importError = "这个文件不是文本格式的 .alog。"
-            case .notDictionary: importError = "这个文件不是 Artisan 的 .alog 文件。"
-            case .noBeanTemperatures: importError = "文件里没有豆温数据（temp2）。"
+            if let url = try result.get().first {
+                importError = central.importCurve(at: url)
             }
         } catch {
             importError = error.localizedDescription

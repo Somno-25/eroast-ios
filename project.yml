@@ -7,7 +7,7 @@ options:
 
 settings:
   base:
-    MARKETING_VERSION: 0.3.2
+    MARKETING_VERSION: 0.3.3
     CURRENT_PROJECT_VERSION: "1"
     SWIFT_VERSION: "5.9"
     DEVELOPMENT_TEAM: ""
@@ -44,12 +44,30 @@ targets:
         GENERATE_INFOPLIST_FILE: "YES"
         PRODUCT_BUNDLE_IDENTIFIER: com.somno25.eroast.tests
 
+  ERoastUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      # 测试用的 .alog 不参与编译
+      - path: ERoastUITests
+        excludes:
+          - "fixtures/**"
+    dependencies:
+      - target: ERoast
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: "YES"
+        PRODUCT_BUNDLE_IDENTIFIER: com.somno25.eroast.uitests
+        TEST_TARGET_NAME: ERoast
+
 schemes:
   ERoast:
     build:
       targets:
         ERoast: all
         ERoastTests: [test]
+        ERoastUITests: [test]
     test:
       targets:
         - ERoastTests
+        - ERoastUITests

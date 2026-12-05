@@ -57,6 +57,7 @@ jobs:
             -project ERoast.xcodeproj \
             -scheme ERoast \
             -destination "platform=iOS Simulator,id=$DEVICE" \
+            -only-testing:ERoastTests \
             CODE_SIGNING_ALLOWED=NO \
             > "$LOG" 2>&1; then
             echo "测试没有通过，失败的行："
@@ -106,6 +107,38 @@ jobs:
           # 缩小一些，方便查看
           for FILE in screenshots/*.png; do sips -Z 1400 "$FILE" >/dev/null; done
           ls -lh screenshots
+
+      - name: 导入曲线的操作测试（真的打开文件选择器选一个 .alog）
+        run: |
+          DEVICE=$(xcrun simctl list devices available | grep -m1 "iPhone " | sed -E 's/.*\(([0-9A-Fa-f-]{36})\).*/\1/')
+          [ -n "$DEVICE" ] || { echo "找不到可用的 iPhone 模拟器"; exit 1; }
+          xcrun simctl bootstatus "$DEVICE" -b
+          # 先打开一次「文件」，让它建好「我的 iPhone」的目录，再把测试文件放进去
+          xcrun simctl launch "$DEVICE" com.apple.DocumentsApp >/dev/null 2>&1 || true
+          sleep 6
+          STORAGE=$(find "$HOME/Library/Developer/CoreSimulator/Devices/$DEVICE/data/Containers/Shared/AppGroup" -type d -name "File Provider Storage" 2>/dev/null | head -1)
+          if [ -z "$STORAGE" ]; then
+            echo "找不到模拟器「文件」的存储目录"
+            ls "$HOME/Library/Developer/CoreSimulator/Devices/$DEVICE/data/Containers/Shared/AppGroup" || true
+            exit 1
+          fi
+          cp ERoastUITests/fixtures/uitest.alog "$STORAGE/"
+          ls -la "$STORAGE"
+          xcrun simctl terminate "$DEVICE" com.apple.DocumentsApp >/dev/null 2>&1 || true
+
+          LOG="$RUNNER_TEMP/xcodebuild-uitest.log"
+          xcodebuild test \
+            -project ERoast.xcodeproj \
+            -scheme ERoast \
+            -only-testing:ERoastUITests \
+            -destination "platform=iOS Simulator,id=$DEVICE" \
+            -derivedDataPath build-sim \
+            CODE_SIGNING_ALLOWED=NO \
+            > "$LOG" 2>&1
+          STATUS=$?
+          # 把文件选择器里看到的元素和断言结果打印出来
+          grep -e 'PICKER TREE' -e 'label:' -e 'TAP ' -e 'FILE ' -e 'XCTAssert' -e ' error: ' -e 'Executed' "$LOG" | sed -E 's/^[0-9-]+T[0-9:.]+Z //' | cut -c1-240 | head -n 160
+          exit $STATUS
 
       - name: 上传截图
         uses: actions/upload-artifact@v4

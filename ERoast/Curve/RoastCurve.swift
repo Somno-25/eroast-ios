@@ -77,6 +77,15 @@ enum AlogReader {
         case notText
         case notDictionary
         case noBeanTemperatures
+
+        /// 给用户看的原因
+        var message: String {
+            switch self {
+            case .notText: return "这个文件不是文本格式的 .alog。"
+            case .notDictionary: return "这个文件不是 Artisan 的 .alog 文件。"
+            case .noBeanTemperatures: return "文件里没有豆温数据（temp2）。"
+            }
+        }
     }
 
     static func read(_ data: Data) throws -> ImportedAlog {

@@ -489,6 +489,28 @@ final class ERoastCentral: NSObject, ObservableObject {
         sendControl(.pidOff)
     }
 
+    /// 导入一份 Artisan 的 .alog 并选为当前曲线。成功返回 nil，失败返回给用户看的原因。
+    /// 文件选择器和「文件」里的共享菜单（打开方式 → 烘豆）都走这里。
+    @discardableResult
+    func importCurve(at url: URL) -> String? {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let data = try Data(contentsOf: url)
+            let curve = try curves.importAlog(data: data, suggestedName: url.lastPathComponent)
+            if followState == .active {
+                stopFollowing()
+            }
+            selectedCurve = curve
+            appendLog("导入曲线「\(curve.name)」")
+            return nil
+        } catch let error as AlogReader.ReaderError {
+            return error.message
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
     /// 收起「已停止」的提示
     func dismissFollowNotice() {
         switch followState {

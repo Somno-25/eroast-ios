@@ -9,6 +9,7 @@ struct RootView: View {
     @State private var showDevices = false
     @State private var showSettings = false
     @State private var showCurves = false
+    @State private var importError: String?
 
     enum Tab {
         case roast
@@ -59,6 +60,19 @@ struct RootView: View {
         .onChange(of: scenePhase) { _, phase in
             // 切到后台时先把记录存一份，免得进程被结束后数据丢失
             if phase == .background { central.persistDraft() }
+        }
+        // 在「文件」里长按 .alog → 共享 → 烘豆
+        .onOpenURL { url in
+            importError = central.importCurve(at: url)
+            showCurves = importError == nil
+        }
+        .alert("导入失败", isPresented: Binding(
+            get: { importError != nil },
+            set: { if !$0 { importError = nil } }
+        )) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(importError ?? "")
         }
         .onChange(of: settings.allowsControl) { _, allowed in
             // 关掉「允许发送指令」时，正在进行的跟随也要停下
