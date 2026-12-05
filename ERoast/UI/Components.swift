@@ -20,6 +20,13 @@ struct CapsuleButton: View {
     var enabled = true
     let action: () -> Void
 
+    init(_ title: String, style: CapsuleStyle = .secondary, enabled: Bool = true, action: @escaping () -> Void) {
+        self.title = title
+        self.style = style
+        self.enabled = enabled
+        self.action = action
+    }
+
     var body: some View {
         Button(action: action) {
             Text(title)
