@@ -138,7 +138,7 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             > "$LOG" 2>&1 || STATUS=$?
           # 把文件选择器里看到的元素和断言结果打印出来
-          grep -e 'PICKER TREE' -e 'label:' -e 'TAP ' -e 'FILE ' -e 'XCTAssert' -e ' error: ' -e 'Executed' "$LOG" | sed -E 's/^[0-9-]+T[0-9:.]+Z //' | cut -c1-240 | head -n 160
+          grep -e 'PICKER TREE' -e 'label:' -e 'TAP ' -e 'FILE ' -e 'XCTAssert' -e ' error: ' -e 'Executed' -e 'STATE ' -e 'TEXT ' -e 'RETRY' "$LOG" | sed -E 's/^[0-9-]+T[0-9:.]+Z //' | cut -c1-240 | head -n 220
           if [ "$STATUS" -ne 0 ]; then
             echo "---- 操作测试日志的末尾 ----"
             tail -n 80 "$LOG"

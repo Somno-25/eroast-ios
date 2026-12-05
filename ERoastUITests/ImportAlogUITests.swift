@@ -38,8 +38,22 @@ final class ImportAlogUITests: XCTestCase {
             .firstMatch
         XCTAssertTrue(file.waitForExistence(timeout: 10), "文件选择器里找不到 uitest.alog")
         print("FILE found enabled=\(file.isEnabled) hittable=\(file.isHittable) selected=\(file.isSelected) element=\(file.elementType.rawValue) label=\(file.label)")
+        Thread.sleep(forTimeInterval: 2)
         file.tap()
+        // 点了没反应（选择器还开着）就再点一次
+        if !importButton.waitForExistence(timeout: 6) {
+            print("RETRY 点了文件以后选择器还开着")
+            if file.exists { file.tap() }
+        }
         Thread.sleep(forTimeInterval: 3)
+        // 把点完以后看到的状态打印出来，方便从 CI 日志里排查
+        print("STATE 导入按钮还在=\(importButton.exists) 弹窗数=\(app.alerts.count) 导航栏数=\(app.navigationBars.count)")
+        if app.alerts.count > 0 {
+            print("STATE 弹窗：\(app.alerts.firstMatch.label) / \(app.alerts.firstMatch.staticTexts.allElementsBoundByIndex.map(\.label).joined(separator: " | "))")
+        }
+        for text in app.staticTexts.allElementsBoundByIndex.prefix(80) {
+            print("TEXT \(text.label)")
+        }
         dump(app, "点文件后")
 
         // 导入成功的话，曲线列表里会出现文件里的豆名，并且被选中
