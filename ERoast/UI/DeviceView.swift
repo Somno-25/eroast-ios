@@ -7,7 +7,7 @@ struct DeviceView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
-                PageTitle(title: "设备")
+                PageTitle("设备")
                 statusCard
                 switch central.link {
                 case .ready:

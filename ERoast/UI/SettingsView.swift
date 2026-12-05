@@ -7,7 +7,7 @@ struct SettingsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
-                PageTitle(title: "设置")
+                PageTitle("设置")
 
                 VStack(alignment: .leading, spacing: 6) {
                     Text("温度补偿")
