@@ -1,9 +1,10 @@
 import Charts
 import SwiftUI
 
-/// 实时曲线：豆温实线，目标温度虚线（PID 跟随曲线时才有）。
+/// 实时曲线：豆温实线；机器在跟随曲线时叠加目标温度虚线。
 struct RoastChart: View {
     let samples: [TelemetrySample]
+    var showsTarget = true
 
     private var xMax: Int {
         max(120, (samples.last?.second ?? 0) + 10)
@@ -23,7 +24,7 @@ struct RoastChart: View {
                 .foregroundStyle(Theme.accent)
                 .interpolationMethod(.linear)
 
-                if let target = sample.targetTemp {
+                if showsTarget, let target = sample.targetTemp {
                     LineMark(
                         x: .value("时间", sample.second),
                         y: .value("目标", target)
@@ -60,6 +61,6 @@ struct RoastChart: View {
                 }
             }
         }
-        .frame(height: 230)
+        .frame(height: 240)
     }
 }

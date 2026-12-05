@@ -27,6 +27,13 @@ struct RoRTracker {
         }
     }
 
+    /// 整体平移历史读数（温度补偿改变时用），升温率不受影响。
+    mutating func shift(by delta: Double) {
+        for index in values.indices {
+            values[index] += delta
+        }
+    }
+
     var value: Double? {
         guard values.count == RoRTracker.window else { return nil }
         return abs(values[0] - values[RoRTracker.window - 1]) / RoRTracker.divisor

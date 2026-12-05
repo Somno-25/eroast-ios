@@ -1,0 +1,211 @@
+import SwiftUI
+
+/// 设备面板：连接状态、搜索与重连、附近的设备，以及用来排查问题的通讯记录和寄存器读数。
+struct DeviceSheet: View {
+    @EnvironmentObject var central: ERoastCentral
+    @Binding var isPresented: Bool
+
+    private static let timeFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm:ss"
+        return formatter
+    }()
+
+    private var isReady: Bool {
+        if case .ready = central.link { return true }
+        return false
+    }
+
+    private var isConnecting: Bool {
+        central.stage != nil
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            SheetHeader(title: "设备") { isPresented = false }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 26) {
+                    statusSection
+                    if !isReady {
+                        nearbySection
+                    }
+                    diagnostics
+                    Text("当前版本只读取数据，不会向烘豆机发送任何控制指令。")
+                        .font(Theme.text(12))
+                        .foregroundStyle(Theme.fg3)
+                }
+                .padding(.horizontal, 24)
+                .padding(.bottom, 32)
+            }
+        }
+    }
+
+    // MARK: - 状态与操作
+
+    private var statusSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            StatusLabel(text: statusText, color: statusColor)
+            if isConnecting {
+                Text("正在连接 · \(central.stageText)")
+                    .font(Theme.text(12))
+                    .foregroundStyle(Theme.fg3)
+            }
+            if let error = central.lastError {
+                Text(error)
+                    .font(Theme.text(13))
+                    .foregroundStyle(isConnecting ? Theme.fg3 : Theme.fg2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            actions
+        }
+    }
+
+    private var statusText: String {
+        switch central.link {
+        case .ready: return "已连接"
+        case .connecting: return "正在连接"
+        case .scanning: return "正在搜索"
+        case .unavailable, .idle: return "未连接"
+        }
+    }
+
+    private var statusColor: Color {
+        switch central.link {
+        case .ready: return Theme.green
+        case .connecting, .scanning: return Theme.fg3
+        default: return Theme.line2
+        }
+    }
+
+    @ViewBuilder
+    private var actions: some View {
+        if isReady {
+            CapsuleButton("断开") { central.disconnect() }
+        } else if isConnecting {
+            CapsuleButton("取消连接") { central.disconnect() }
+        } else {
+            HStack(spacing: 12) {
+                if let id = central.lastDeviceID {
+                    CapsuleButton("重新连接", style: .primary) { central.connect(id) }
+                }
+                CapsuleButton(central.isScanning ? "搜索中…" : "搜索设备") {
+                    if central.isScanning {
+                        central.stopScan()
+                    } else {
+                        central.scan()
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - 附近的设备
+
+    private var nearbySection: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            SectionTitle(title: "附近的设备")
+            if central.devices.isEmpty {
+                Caption(text: central.isScanning
+                        ? "正在搜索名字以 E-Meter 开头的设备…"
+                        : "点「搜索设备」查找。请确认烘豆机已通电，并且没有连着其他手机。")
+                    .padding(.vertical, 8)
+            } else {
+                ForEach(central.devices) { device in
+                    deviceRow(device)
+                }
+            }
+        }
+    }
+
+    private func deviceRow(_ device: DiscoveredDevice) -> some View {
+        let connectingHere = isConnecting && device.id == central.lastDeviceID
+        return Button {
+            central.connect(device.id)
+        } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(device.name)
+                        .font(Theme.text(14, .medium))
+                        .foregroundStyle(Theme.fg)
+                        .lineLimit(1)
+                    Text(device.rssi == 0 ? "已由系统连接" : "信号 \(device.rssi) dBm")
+                        .font(Theme.text(12))
+                        .foregroundStyle(Theme.fg3)
+                }
+                Spacer()
+                Text(connectingHere ? "连接中" : "连接")
+                    .font(Theme.text(13, .medium))
+                    .foregroundStyle(connectingHere ? Theme.fg3 : Theme.fg)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 7)
+                    .background(Capsule().fill(Theme.fill))
+            }
+            .padding(.vertical, 10)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(connectingHere)
+    }
+
+    // MARK: - 诊断
+
+    private var diagnostics: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            DisclosureSection("通讯记录", expanded: true) {
+                VStack(alignment: .leading, spacing: 5) {
+                    ForEach(central.log.prefix(40)) { event in
+                        HStack(alignment: .firstTextBaseline, spacing: 10) {
+                            Text(Self.timeFormatter.string(from: event.time))
+                                .foregroundStyle(Theme.fg3)
+                            Text(event.text)
+                                .foregroundStyle(Theme.fg2)
+                        }
+                        .font(Theme.number(11))
+                    }
+                    if central.log.isEmpty {
+                        Text("还没有通讯记录")
+                            .font(Theme.text(12))
+                            .foregroundStyle(Theme.fg3)
+                    }
+                }
+            }
+            if isReady {
+                DisclosureSection("寄存器 R0–R29", expanded: true) {
+                    registerGrid
+                }
+            }
+            Text("通讯 · 发送 \(central.stats.sent)  接收 \(central.stats.received)  超时 \(central.stats.timeouts)  异常 \(central.stats.badFrames)")
+                .font(Theme.text(12))
+                .foregroundStyle(Theme.fg3)
+        }
+    }
+
+    private var registerGrid: some View {
+        let count = RegisterMap.registerCount
+        let rows = stride(from: 0, to: count, by: 2).map { $0 }
+        return VStack(spacing: 0) {
+            ForEach(rows, id: \.self) { base in
+                HStack(spacing: 16) {
+                    registerCell(base)
+                    registerCell(base + 1)
+                }
+                if base + 2 < count {
+                    Hairline()
+                }
+            }
+        }
+    }
+
+    private func registerCell(_ address: Int) -> some View {
+        HStack {
+            Text("R\(address)")
+                .font(Theme.text(12))
+                .foregroundStyle(Theme.fg2)
+            Spacer()
+            Text(central.registers[address].map { String($0) } ?? "--")
+                .font(Theme.number(12, .medium))
+                .foregroundStyle(Theme.fg)
+        }
+        .padding(.vertical, 7)
+    }
+}

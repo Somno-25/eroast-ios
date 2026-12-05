@@ -14,12 +14,6 @@ struct TelemetrySample: Identifiable, Equatable {
     var id: Int { second }
 }
 
-struct RegisterValue: Identifiable {
-    let address: Int
-    let value: UInt16?
-    var id: Int { address }
-}
-
 struct LinkStats: Equatable {
     var sent = 0
     var received = 0
@@ -40,10 +34,10 @@ enum ERoastConfig {
     static let serviceUUID = CBUUID(string: "FFE0")
     static let namePrefix = "E-METER"
     static let scanDuration: TimeInterval = 12
-    static let connectTimeout: TimeInterval = 15
+    static let connectTimeout: TimeInterval = 30
+    static let maxReconnectAttempts = 3
     static let lastDeviceIDKey = "lastDeviceID"
     static let lastDeviceNameKey = "lastDeviceName"
-    static let temperatureOffsetKey = "temperatureOffset"
 }
 
 /// 烘豆机的蓝牙连接：扫描、连接、轮询寄存器。
@@ -61,12 +55,26 @@ final class ERoastCentral: NSObject, ObservableObject {
         case scanning
         case connecting(String)
         case ready(String)
-        case lost(String)          // 意外断开，附带设备名
+    }
+
+    /// 连接过程走到哪一步。非 nil 表示正在连接。
+    enum Stage: Equatable {
+        case waitingForDevice       // 已发出连接请求，等设备应答
+        case discoveringServices    // 已连上，读取服务与特征
+        case enablingNotifications  // 开启数据通知
+    }
+
+    struct LogEvent: Identifiable, Equatable {
+        let id: UUID
+        let time: Date
+        let text: String
     }
 
     // MARK: - 给界面读的状态
 
     @Published private(set) var link: Link = .idle
+    @Published private(set) var stage: Stage?
+    @Published private(set) var lastError: String?
     @Published private(set) var isScanning = false
     @Published private(set) var devices: [DiscoveredDevice] = []
     @Published private(set) var registers: [Int: UInt16] = [:]
@@ -75,6 +83,7 @@ final class ERoastCentral: NSObject, ObservableObject {
     @Published private(set) var ror: Double?
     @Published private(set) var lastDataAt: Date?
     @Published private(set) var stats = LinkStats()
+    @Published private(set) var log: [LogEvent] = []
 
     // MARK: - 内部状态
 
@@ -87,10 +96,12 @@ final class ERoastCentral: NSObject, ObservableObject {
 
     private var wantsConnection = false
     private var autoScan = false
+    private var reconnectAttempts = 0
     private var pollTask: Task<Void, Never>?
     private var timeoutTask: Task<Void, Never>?
     private var scanTimeoutTask: Task<Void, Never>?
     private var connectTimeoutTask: Task<Void, Never>?
+    private var settingsObserver: NSObjectProtocol?
 
     private struct PendingRead {
         let id: UUID
@@ -107,11 +118,9 @@ final class ERoastCentral: NSObject, ObservableObject {
     private var pendingWrites: [PendingWrite] = []
     private var pendingWrite: PendingWrite?
 
-    // MARK: - 设置
+    // MARK: - 设置与上次连接
 
-    var temperatureOffset: Double {
-        UserDefaults.standard.double(forKey: ERoastConfig.temperatureOffsetKey)
-    }
+    let settings = AppSettings.shared
 
     var lastDeviceID: UUID? {
         UserDefaults.standard.string(forKey: ERoastConfig.lastDeviceIDKey).flatMap(UUID.init(uuidString:))
@@ -121,17 +130,42 @@ final class ERoastCentral: NSObject, ObservableObject {
         UserDefaults.standard.string(forKey: ERoastConfig.lastDeviceNameKey) ?? ""
     }
 
+    /// 连接过程中显示的进度文字
+    var stageText: String {
+        switch stage {
+        case .waitingForDevice: return "等待设备应答"
+        case .discoveringServices: return "读取服务"
+        case .enablingNotifications: return "开启数据通知"
+        case nil: return ""
+        }
+    }
+
     // MARK: - 生命周期
 
     func start() {
         guard central == nil else { return }
         central = CBCentralManager(delegate: self, queue: .main)
+        // 温度补偿改了之后，用已读到的寄存器重新算一遍
+        settingsObserver = NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.refreshOffset()
+            }
+        }
     }
+
+    // MARK: - 扫描
 
     func scan() {
         guard let central else { return }
         guard central.state == .poweredOn else {
             autoScan = true
+            lastError = central.state == .unauthorized
+                ? "未授予蓝牙权限，请到「设置 → 烘豆」里打开"
+                : "手机蓝牙未开启，请在控制中心打开"
             return
         }
         autoScan = false
@@ -166,28 +200,37 @@ final class ERoastCentral: NSObject, ObservableObject {
         scanTimeoutTask = nil
         if link == .scanning { link = .idle }
     }
+
+    // MARK: - 连接
+
     func connect(_ id: UUID) {
         guard let central, central.state == .poweredOn else { return }
         stopScan()
-        guard let target = central.retrievePeripherals(withIdentifiers: [id]).first else { return }
+        // 同一台设备已经在连或已连上：不用重复发起。
+        // 换另一台：先取消旧的，并把它从当前设备里移除，这样它迟到的断开回调会被忽略。
+        if let previous = peripheral {
+            if previous.identifier == id { return }
+            self.peripheral = nil
+            central.cancelPeripheralConnection(previous)
+        }
+        guard let target = central.retrievePeripherals(withIdentifiers: [id]).first else {
+            lastError = "系统里找不到这台设备，请重新搜索后再连"
+            return
+        }
+        let name = target.name ?? lastDeviceName
         wantsConnection = true
+        lastError = nil
+        stage = .waitingForDevice
+        link = .connecting(name)
         UserDefaults.standard.set(id.uuidString, forKey: ERoastConfig.lastDeviceIDKey)
-        if let name = target.name {
+        if !name.isEmpty {
             UserDefaults.standard.set(name, forKey: ERoastConfig.lastDeviceNameKey)
         }
-        link = .connecting(target.name ?? "E-Meter")
         target.delegate = self
         peripheral = target
+        appendLog("连接 \(name)")
         central.connect(target, options: nil)
-        connectTimeoutTask?.cancel()
-        let timeout = ERoastConfig.connectTimeout
-        connectTimeoutTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(timeout))
-            guard let self, let pending = self.peripheral, case .connecting = self.link else { return }
-            self.central?.cancelPeripheralConnection(pending)
-            self.peripheral = nil
-            self.link = .unavailable("连接超时，请确认烘豆机已通电，再试一次")
-        }
+        startConnectTimer()
     }
 
     func disconnect() {
@@ -196,13 +239,50 @@ final class ERoastCentral: NSObject, ObservableObject {
         connectTimeoutTask = nil
         stopPolling()
         if let peripheral {
+            self.peripheral = nil
             central?.cancelPeripheralConnection(peripheral)
         }
-        peripheral = nil
+        writeChar = nil
+        notifyChar = nil
+        stage = nil
+        lastError = nil
+        registers.removeAll()
+        telemetry = nil
+        ror = nil
+        link = .idle
+        appendLog("已断开")
+    }
+
+    /// 结束这次连接并说明原因，让界面回到可以重试的状态。
+    private func fail(_ message: String) {
+        wantsConnection = false
+        connectTimeoutTask?.cancel()
+        connectTimeoutTask = nil
+        stopPolling()
+        if let peripheral {
+            self.peripheral = nil
+            central?.cancelPeripheralConnection(peripheral)
+        }
         writeChar = nil
         notifyChar = nil
         registers.removeAll()
+        telemetry = nil
+        ror = nil
+        stage = nil
         link = .idle
+        lastError = message
+        appendLog(message)
+    }
+
+    private func startConnectTimer() {
+        connectTimeoutTask?.cancel()
+        let timeout = ERoastConfig.connectTimeout
+        connectTimeoutTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(timeout))
+            guard let self, self.stage != nil else { return }
+            self.fail("\(Int(timeout)) 秒内没有连上（停在「\(self.stageText)」）。"
+                + "请确认烘豆机已通电，并且没有连着其他手机或 app，然后重试。")
+        }
     }
 
     func clearSamples() {
@@ -211,11 +291,20 @@ final class ERoastCentral: NSObject, ObservableObject {
         ror = nil
     }
 
-    /// 温度补偿改了之后，用已读到的寄存器重新算一遍。
+    /// 温度补偿改了之后，把已记录的豆温整体平移，再用最新读数刷新界面。
     func refreshOffset() {
-        guard !registers.isEmpty else { return }
+        let offset = settings.temperatureOffset
+        guard offset != currentOffset, !registers.isEmpty else { return }
+        let shift = offset - currentOffset
+        currentOffset = offset
+        for index in samples.indices {
+            samples[index].beanTemp += shift
+        }
+        rorTracker.shift(by: shift)
         consumeTelemetry()
     }
+
+    private var currentOffset: Double = 0
 
     // MARK: - 轮询
 
@@ -323,12 +412,22 @@ final class ERoastCentral: NSObject, ObservableObject {
 
     private func send(_ frame: [UInt8]) {
         guard let peripheral, let writeChar else { return }
+        appendLog("→ " + Self.hex(frame))
         let data = Data(frame)
         if writeChar.properties.contains(.write) {
             peripheral.writeValue(data, for: writeChar, type: .withResponse)
         } else {
             peripheral.writeValue(data, for: writeChar, type: .withoutResponse)
         }
+    }
+
+    static func hex(_ frame: [UInt8]) -> String {
+        frame.map { String(format: "%02X", $0) }.joined(separator: " ")
+    }
+
+    private func appendLog(_ text: String) {
+        log.insert(LogEvent(id: UUID(), time: Date(), text: text), at: 0)
+        if log.count > 80 { log.removeLast(log.count - 80) }
     }
 
     // MARK: - 收到数据
@@ -338,6 +437,7 @@ final class ERoastCentral: NSObject, ObservableObject {
         while let frame = parser.nextFrame() {
             stats.received += 1
             lastDataAt = Date()
+            appendLog("← " + Self.hex(frame))
             let readStart = pendingRead?.start ?? -1
             switch Modbus.parse(frame, readStart: readStart) {
             case .success(.read(_, let registers)):
@@ -390,7 +490,7 @@ final class ERoastCentral: NSObject, ObservableObject {
     }
 
     private func consumeTelemetry() {
-        let telemetry = Telemetry(registers: registers, temperatureOffset: temperatureOffset)
+        let telemetry = Telemetry(registers: registers, temperatureOffset: currentOffset)
         self.telemetry = telemetry
         guard let second = telemetry.seconds else { return }
         rorTracker.resetIfRewound(to: second)
@@ -419,12 +519,11 @@ final class ERoastCentral: NSObject, ObservableObject {
             if case .unavailable = link { link = .idle }
             if autoScan { scan() }
         case .poweredOff:
-            tearDown()
-            link = .unavailable("手机蓝牙未开启，请在控制中心打开")
+            fail("手机蓝牙已关闭")
         case .unauthorized:
-            link = .unavailable("未授予蓝牙权限，请到「设置 → 烘豆」里打开")
+            fail("未授予蓝牙权限，请到「设置 → 烘豆」里打开")
         case .unsupported:
-            link = .unavailable("这台设备不支持低功耗蓝牙")
+            fail("这台设备不支持低功耗蓝牙")
         default:
             break
         }
@@ -435,69 +534,100 @@ final class ERoastCentral: NSObject, ObservableObject {
         connectTimeoutTask = nil
         peripheral.delegate = self
         self.peripheral = peripheral
+        stage = .discoveringServices
+        appendLog("已连上，读取服务")
         peripheral.discoverServices(nil)
+        startConnectTimer()
     }
 
     private func handleDisconnect(_ peripheral: CBPeripheral, error: Error?) {
+        // 已经不是当前这台设备（比如取消旧连接后迟到的回调），忽略
+        guard peripheral.identifier == self.peripheral?.identifier else { return }
         connectTimeoutTask?.cancel()
         connectTimeoutTask = nil
-        tearDown()
-        let name = peripheral.name ?? lastDeviceName
-        if error != nil, wantsConnection {
-            link = .lost(name)
-        } else {
-            link = .idle
-        }
-    }
-
-    private func tearDown() {
         stopPolling()
-        peripheral = nil
+        self.peripheral = nil
         writeChar = nil
         notifyChar = nil
         registers.removeAll()
         telemetry = nil
         ror = nil
+        stage = nil
+        link = .idle
+        guard let error, wantsConnection else { return }
+        appendLog("连接断开：\(error.localizedDescription)")
+        // 意外断开：按设置决定是否自动重连
+        if settings.autoReconnect, reconnectAttempts < ERoastConfig.maxReconnectAttempts, let id = lastDeviceID {
+            reconnectAttempts += 1
+            let attempt = reconnectAttempts
+            lastError = "连接断开，正在第 \(attempt) 次重连…"
+            link = .connecting(peripheral.name ?? lastDeviceName)
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(2))
+                guard let self, case .connecting = self.link else { return }
+                self.connect(id)
+            }
+        } else {
+            lastError = "连接断开：\(error.localizedDescription)"
+        }
     }
 
-    private func handleServices(_ peripheral: CBPeripheral) {
+    private func handleServices(_ peripheral: CBPeripheral, error: Error?) {
+        if let error {
+            fail("读取服务失败：\(error.localizedDescription)")
+            return
+        }
         // 官方 app 的做法：优先用 UUID 含 FFE 的服务
         let services = peripheral.services ?? []
         guard let service = services.first(where: { $0.uuid.uuidString.uppercased().contains("FFE") }) ?? services.first else {
-            central?.cancelPeripheralConnection(peripheral)
+            fail("这台设备没有提供蓝牙服务，可能不是烘豆机")
             return
         }
         peripheral.discoverCharacteristics(nil, for: service)
     }
 
-    private func handleCharacteristics(_ service: CBService) {
+    private func handleCharacteristics(_ service: CBService, error: Error?) {
+        if let error {
+            fail("读取特征失败：\(error.localizedDescription)")
+            return
+        }
         let characteristics = service.characteristics ?? []
         let writable = characteristics.first { $0.properties.contains(.write) }
             ?? characteristics.first { $0.properties.contains(.writeWithoutResponse) }
         let notifiable = characteristics.first { $0.properties.contains(.notify) || $0.properties.contains(.indicate) }
         guard let writable, let notifiable else {
-            if let peripheral {
-                central?.cancelPeripheralConnection(peripheral)
-            }
+            fail("没有找到可读写的数据通道（服务 \(service.uuid.uuidString)）")
             return
         }
         writeChar = writable
         notifyChar = notifiable
+        stage = .enablingNotifications
+        appendLog("写特征 \(writable.uuid.uuidString)，通知特征 \(notifiable.uuid.uuidString)")
         peripheral?.setNotifyValue(true, for: notifiable)
     }
 
-    private func handleNotificationState(_ characteristic: CBCharacteristic) {
+    private func handleNotificationState(_ characteristic: CBCharacteristic, error: Error?) {
         guard characteristic == notifyChar else { return }
-        guard characteristic.isNotifying else {
-            if let peripheral { central?.cancelPeripheralConnection(peripheral) }
+        if let error {
+            fail("开启数据通知失败：\(error.localizedDescription)")
             return
         }
+        guard characteristic.isNotifying else {
+            fail("设备没有接受数据通知")
+            return
+        }
+        connectTimeoutTask?.cancel()
+        connectTimeoutTask = nil
+        reconnectAttempts = 0
+        currentOffset = settings.temperatureOffset
+        registers.removeAll()
+        stage = nil
         let name = peripheral?.name ?? lastDeviceName
         if !name.isEmpty {
             UserDefaults.standard.set(name, forKey: ERoastConfig.lastDeviceNameKey)
         }
-        registers.removeAll()
         link = .ready(name)
+        appendLog("已连接 \(name)，开始读取")
         startPolling()
     }
 }
@@ -534,7 +664,8 @@ extension ERoastCentral: CBCentralManagerDelegate, CBPeripheralDelegate {
 
     nonisolated func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         Task { @MainActor [weak self] in
-            self?.handleConnect(peripheral)
+            guard let self, peripheral.identifier == self.peripheral?.identifier else { return }
+            self.handleConnect(peripheral)
         }
     }
 
@@ -555,18 +686,18 @@ extension ERoastCentral: CBCentralManagerDelegate, CBPeripheralDelegate {
     }
 
     nonisolated func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
-        guard error == nil else { return }
         Task { @MainActor [weak self] in
-            self?.handleServices(peripheral)
+            guard let self, peripheral.identifier == self.peripheral?.identifier else { return }
+            self.handleServices(peripheral, error: error)
         }
     }
 
     nonisolated func peripheral(_ peripheral: CBPeripheral,
                                 didDiscoverCharacteristicsFor service: CBService,
                                 error: Error?) {
-        guard error == nil else { return }
         Task { @MainActor [weak self] in
-            self?.handleCharacteristics(service)
+            guard let self, peripheral.identifier == self.peripheral?.identifier else { return }
+            self.handleCharacteristics(service, error: error)
         }
     }
 
@@ -574,12 +705,7 @@ extension ERoastCentral: CBCentralManagerDelegate, CBPeripheralDelegate {
                                 didUpdateNotificationStateFor characteristic: CBCharacteristic,
                                 error: Error?) {
         Task { @MainActor [weak self] in
-            guard let self else { return }
-            if error != nil {
-                self.central?.cancelPeripheralConnection(peripheral)
-                return
-            }
-            self.handleNotificationState(characteristic)
+            self?.handleNotificationState(characteristic, error: error)
         }
     }
 
