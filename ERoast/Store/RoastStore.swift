@@ -32,6 +32,8 @@ final class FileStore<Item: Codable & Identifiable>: ObservableObject where Item
         try? manager.createDirectory(at: directory, withIntermediateDirectories: true)
         let files = (try? manager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
         let decoder = JSONDecoder()
+        // 与写入时的日期格式保持一致
+        decoder.dateDecodingStrategy = .iso8601
         items = files
             .filter { $0.pathExtension == "json" }
             .compactMap { try? decoder.decode(Item.self, from: Data(contentsOf: $0)) }

@@ -94,7 +94,10 @@ final class FileStoreTests: XCTestCase {
             XCTAssertFalse(data.isEmpty)
         }
         let json = try store.exportURL(for: item, as: .json)
-        let decoded = try JSONDecoder().decode(RoastRecord.self, from: Data(contentsOf: json))
+        // 存盘用的是 ISO 8601 日期
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let decoded = try decoder.decode(RoastRecord.self, from: Data(contentsOf: json))
         XCTAssertEqual(decoded, item)
     }
 }

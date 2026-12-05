@@ -101,8 +101,8 @@ enum AlogReader {
 
         // 采样间隔不是 1 秒时，按时间轴插值成每秒一个点
         var temperatures = beanTemperatures
-        if let times = object["timex"] as? [NSNumber], times.count == beanTemperatures.count, times.count >= 2 {
-            let seconds = times.map { $0.doubleValue }
+        if let rawTimes = object["timex"] as? [Any], rawTimes.count == beanTemperatures.count, rawTimes.count >= 2 {
+            let seconds = rawTimes.compactMap { ($0 as? NSNumber)?.doubleValue }
             let step = seconds[1] - seconds[0]
             if abs(step - 1) > 0.001, step > 0 {
                 let last = Int(seconds[seconds.count - 1].rounded(.up))

@@ -50,12 +50,21 @@ jobs:
           if [ -z "$DEVICE" ]; then echo "找不到可用的 iPhone 模拟器"; xcrun simctl list devices available; exit 1; fi
           echo "simulator: $DEVICE"
           set -o pipefail
-          xcodebuild test \
+          LOG="$RUNNER_TEMP/xcodebuild-test.log"
+          # 完整日志先落到文件：只看末尾几行会看不到具体是哪条断言失败
+          if ! xcodebuild test \
             -project ERoast.xcodeproj \
             -scheme ERoast \
             -destination "platform=iOS Simulator,id=$DEVICE" \
             CODE_SIGNING_ALLOWED=NO \
-            2>&1 | tail -n 80
+            > "$LOG" 2>&1; then
+            echo "测试没有通过，失败的行："
+            grep -e ' error: ' -e 'XCTAssert' -e 'failed' -e 'Fatal error' -e 'crash' "$LOG" | tail -n 120
+            echo "---- 日志末尾 ----"
+            tail -n 40 "$LOG"
+            exit 1
+          fi
+          tail -n 20 "$LOG"
 
       - name: 编译真机包（不签名）
         run: |
