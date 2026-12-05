@@ -1,13 +1,48 @@
 import Charts
 import SwiftUI
 
-/// 温度曲线：豆温实线，可以叠加目标曲线虚线和事件标记。
+/// 温度曲线：豆温实线，可以叠加目标曲线虚线、机器设定的目标温度虚线和事件标记。
 struct RoastChart: View {
     var samples: [RoastSample]
     var showsTarget = true
     /// 叠加显示的目标曲线
     var curve: RoastCurve?
     var events: [RoastEvent] = []
+
+    /// 图上的一条线
+    private struct Series: Identifiable {
+        let name: String
+        let points: [CGPoint]
+        let color: Color
+        let dashed: Bool
+        var id: String { name }
+    }
+
+    /// 每条线是一个独立的系列。逐点画线段而不分系列的话，Charts 会把前一条线的末尾和后一条线的开头连起来。
+    private var series: [Series] {
+        var list: [Series] = []
+        if let curve {
+            list.append(Series(name: "目标曲线",
+                               points: curve.temperatures.enumerated().map { CGPoint(x: Double($0.offset), y: $0.element) },
+                               color: Theme.fg3.opacity(0.7),
+                               dashed: true))
+        }
+        list.append(Series(name: "豆温",
+                           points: samples.map { CGPoint(x: Double($0.second), y: $0.beanTemp) },
+                           color: Theme.accent,
+                           dashed: false))
+        if showsTarget {
+            let targets = samples.compactMap { sample in
+                sample.targetTemp.map { CGPoint(x: Double(sample.second), y: $0) }
+            }
+            list.append(Series(name: "目标", points: targets, color: Theme.fg3.opacity(0.8), dashed: true))
+        }
+        return list
+    }
+
+    private var colors: [String: Color] {
+        Dictionary(uniqueKeysWithValues: series.map { ($0.name, $0.color) })
+    }
 
     private var xMax: Int {
         let last = max(samples.last?.second ?? 0, curve?.durationSeconds ?? 0)
@@ -16,60 +51,40 @@ struct RoastChart: View {
     }
 
     private var yMax: Double {
-        let top = (samples.map(\.beanTemp) + (curve?.temperatures ?? [])).max() ?? 0
+        let top = series.flatMap(\.points).map(\.y).max() ?? 0
         // 向上取整到 10 ℃
         return max(220, ((top + 10) / 10).rounded(.down) * 10)
     }
 
     var body: some View {
         Chart {
-            if let curve {
-                ForEach(0..<curve.temperatures.count, id: \.self) { second in
-                    LineMark(
-                        x: .value("时间", second),
-                        y: .value("目标曲线", curve.temperatures[second])
-                    )
-                    .foregroundStyle(Theme.fg3.opacity(0.7))
-                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
-                    .interpolationMethod(.linear)
+            ForEach(series) { series in
+                if series.dashed {
+                    line(series)
+                        .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
+                } else {
+                    line(series)
                 }
             }
 
-            ForEach(samples) { sample in
-                LineMark(
-                    x: .value("时间", sample.second),
-                    y: .value("豆温", sample.beanTemp)
-                )
-                .foregroundStyle(Theme.accent)
-                .interpolationMethod(.linear)
-
-                if showsTarget, let target = sample.targetTemp {
-                    LineMark(
-                        x: .value("时间", sample.second),
-                        y: .value("目标", target)
-                    )
-                    .foregroundStyle(Theme.fg3.opacity(0.8))
-                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
-                    .interpolationMethod(.linear)
-                }
-            }
-
-            // 相邻的事件名一上一下错开，离得近也不会叠在一起
+            // 事件名放在曲线上方，分两排错开，离得近也不会叠在一起
             ForEach(Array(events.enumerated()), id: \.element.id) { index, event in
                 RuleMark(x: .value("时间", event.second))
                     .foregroundStyle(Theme.line2)
                     .lineStyle(StrokeStyle(lineWidth: 1, dash: [2, 3]))
-                    .annotation(position: index % 2 == 0 ? .top : .bottom, alignment: .center, spacing: 4) {
+                    .annotation(position: .top, alignment: .center, spacing: index % 2 == 0 ? 4 : 18) {
                         Text(event.kind.label)
                             .font(Theme.text(10))
                             .foregroundStyle(Theme.fg2)
                     }
             }
         }
+        .chartForegroundStyleScale(colors)
+        .chartLegend(.hidden)
         .chartXScale(domain: 0...xMax)
         .chartYScale(domain: 0...yMax)
+        // 刻度让 Charts 按数量自己挑，范围再大也不会挤在一起
         .chartXAxis {
-            // 刻度让 Charts 按数量自己挑，范围再大也不会挤在一起
             AxisMarks(values: .automatic(desiredCount: 5)) { value in
                 AxisGridLine().foregroundStyle(Theme.line)
                 AxisValueLabel {
@@ -94,6 +109,17 @@ struct RoastChart: View {
             }
         }
         .frame(height: 240)
+    }
+
+    private func line(_ series: Series) -> some View {
+        ForEach(series.points, id: \.x) { point in
+            LineMark(
+                x: .value("时间", point.x),
+                y: .value("温度", point.y)
+            )
+        }
+        .foregroundStyle(by: .value("系列", series.name))
+        .interpolationMethod(.linear)
     }
 }
 
