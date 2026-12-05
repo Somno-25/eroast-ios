@@ -197,8 +197,9 @@ struct RoastDetailView: View {
                 exportSection
                 curveSection(record)
             }
+            // 曲线上方要放事件名，多留一些空间，免得顶到导航栏
             .padding(.horizontal, 20)
-            .padding(.top, 8)
+            .padding(.top, 30)
             .padding(.bottom, 32)
         }
     }
