@@ -148,7 +148,7 @@ eroast-ios/
 
 - 一个 `@MainActor final class`，同时实现 `CBCentralManagerDelegate` 和 `CBPeripheralDelegate`；系统回调是 `nonisolated` 的，里面用 `Task { @MainActor in … }` 切回主线程。
 - 扫描不带服务过滤（和 BeanCard 一样），在回调里按名字前缀 `E-Meter` 过滤。
-- 连接后发现全部服务 → 找 UUID 含 `FFE0` 的服务 → 找出可写特征和可通知特征 → `setNotifyValue(true)`。iOS 会自动写 CCCD，不用自己处理 0x2902。
+- 连接后发现全部服务 → 按官方做法取 UUID 含 `FFF`/`FFE` 的服务，找不到就取第一个服务（实机的服务不是 FFE0） → 找出可写特征和可通知特征 → `setNotifyValue(true)`。iOS 会自动写 CCCD，不用自己处理 0x2902。
 - 通知数据进一个环形缓冲，按「从站地址 1 → 功能码 → 长度 → CRC」拆帧。
 - **轮询**：收到一帧应答后再发下一条请求（官方是 4 批 × 7 个寄存器，批间 200 ms）。后台模式下定时器不可靠，所以用「应答驱动」而不是 `Timer`。
 - **写入**：写请求排队，逐条发 FC06 并等待回显应答，2000 ms 超时，最多重试 2 次；写入期间暂停轮询。
