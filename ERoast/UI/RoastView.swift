@@ -35,10 +35,11 @@ struct RoastView: View {
                 readouts
                 if hasChart {
                     followBanner
-                    chartSection
+                    // 标记按钮要随手能点到，放在曲线上面，不用滚动
                     if central.isRecording {
                         recordingBar
                     }
+                    chartSection
                 } else {
                     emptyChart
                 }
