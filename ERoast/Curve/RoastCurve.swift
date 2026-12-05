@@ -120,7 +120,7 @@ enum AlogReader {
     }
 
     private static func interpolate(_ xs: [Double], _ ys: [Double], at x: Double) -> Double {
-        guard x <= xs[0] else { return ys[0] }
+        guard x >= xs[0] else { return ys[0] }
         if x >= xs[xs.count - 1] { return ys[ys.count - 1] }
         var high = 1
         while high < xs.count, xs[high] < x { high += 1 }
