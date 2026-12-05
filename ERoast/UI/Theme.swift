@@ -34,12 +34,13 @@ enum Theme {
 
     static let corner: CGFloat = 8
 
-    static func text(_ size: CGFloat = 14, weight: Font.Weight = .regular) -> Font {
+    /// size 和 weight 都按位置传入：Theme.text(14, .medium)
+    static func text(_ size: CGFloat = 14, _ weight: Font.Weight = .regular) -> Font {
         .system(size: size, weight: weight)
     }
 
     /// 读数用：等宽数字，跳动时不会左右晃
-    static func number(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
+    static func number(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
         .system(size: size, weight: weight).monospacedDigit()
     }
 }
