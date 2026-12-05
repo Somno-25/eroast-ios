@@ -72,6 +72,16 @@ final class ModbusFrameTests: XCTestCase {
 
     // MARK: 拆帧
 
+    /// 设备返回的读应答：01 03 byteCount data… crc
+    private func readResponse(registers: [UInt16]) -> [UInt8] {
+        var body: [UInt8] = [0x01, 0x03, UInt8(registers.count * 2)]
+        for register in registers {
+            body += [UInt8(register >> 8), UInt8(register & 0xFF)]
+        }
+        let crc = Modbus.crc16(body)
+        return body + [UInt8(crc & 0xFF), UInt8(crc >> 8)]
+    }
+
     func testParserJoinsSplitFrame() {
         let frame = Modbus.writeSingleRequest(address: 11, value: 650)
         var parser = ModbusStreamParser()
@@ -83,16 +93,17 @@ final class ModbusFrameTests: XCTestCase {
     }
 
     func testParserSplitsTwoFramesInOneNotification() {
-        let first = Modbus.readRequest(start: 2, count: 7)
-        let second = Modbus.readRequest(start: 9, count: 7)
+        let first = readResponse(registers: [100, 200, 300])
+        let second = readResponse(registers: [400, 500])
         var parser = ModbusStreamParser()
         parser.append(first + second)
         XCTAssertEqual(parser.nextFrame(), first)
         XCTAssertEqual(parser.nextFrame(), second)
+        XCTAssertNil(parser.nextFrame())
     }
 
     func testParserSkipsLeadingGarbage() {
-        let frame = Modbus.readRequest(start: 2, count: 7)
+        let frame = readResponse(registers: [755, 0, 0, 1984])
         var parser = ModbusStreamParser()
         parser.append([0x00, 0xFF, 0x02] + frame)
         XCTAssertEqual(parser.nextFrame(), frame)
