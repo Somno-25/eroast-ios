@@ -49,7 +49,7 @@ enum DemoData {
     /// 模拟一轮轮询读到的寄存器
     static func registers(at second: Int) -> [Int: UInt16] {
         func tenths(_ value: Double) -> UInt16 { UInt16((value * 10).rounded()) }
-        let address = RegisterMap.Address
+        let address = RegisterMap.Address.self
         return [
             address.roastTime: UInt16(second),
             address.beanTemp: tenths(beanTemp(at: second)),
