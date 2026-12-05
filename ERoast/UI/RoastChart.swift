@@ -66,7 +66,8 @@ struct RoastChart: View {
         .chartXScale(domain: 0...xMax)
         .chartYScale(domain: 0...yMax)
         .chartXAxis {
-            AxisMarks(values: Array(stride(from: 0, through: xMax, by: max(30, xMax / 4)))) { value in
+            // 刻度让 Charts 按数量自己挑，范围再大也不会挤在一起
+            AxisMarks(values: .automatic(desiredCount: 5)) { value in
                 AxisGridLine().foregroundStyle(Theme.line)
                 AxisValueLabel {
                     if let second = value.as(Int.self) {
@@ -78,11 +79,11 @@ struct RoastChart: View {
             }
         }
         .chartYAxis {
-            AxisMarks(position: .trailing, values: Array(stride(from: 0, through: yMax, by: 50))) { value in
+            AxisMarks(position: .trailing, values: .automatic(desiredCount: 5)) { value in
                 AxisGridLine().foregroundStyle(Theme.line)
                 AxisValueLabel {
                     if let temp = value.as(Double.self) {
-                        Text("\(Int(temp))")
+                        Text("\(Int(temp.rounded()))")
                             .font(Theme.text(10))
                             .foregroundStyle(Theme.fg3)
                     }

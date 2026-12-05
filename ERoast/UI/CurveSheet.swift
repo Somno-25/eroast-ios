@@ -38,7 +38,11 @@ struct CurveSheet: View {
                 .padding(.bottom, 32)
             }
         }
-        .fileImporter(isPresented: $showImporter, allowedContentTypes: [.data], allowsMultipleSelection: false) { result in
+        // .alog 是系统不认识的扩展名，在「文件」里会被置灰；声明成我们自己的类型，
+        // 再放宽到任意文件，保证一定能选中
+        .fileImporter(isPresented: $showImporter,
+                      allowedContentTypes: [UTType(importedAs: "com.somno25.alog"), .plainText, .json, .data, .item],
+                      allowsMultipleSelection: false) { result in
             importCurve(result)
         }
         .confirmationDialog("开始跟随这条曲线？", isPresented: $confirmFollow, titleVisibility: .visible) {

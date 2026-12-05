@@ -30,7 +30,27 @@
 		<string>UIInterfaceOrientationPortrait</string>
 	</array>
 	<key>NSBluetoothAlwaysUsageDescription</key>
-	<string>通过低功耗蓝牙连接 E-Meter 烘豆机，读取温度、计时、火力和风力。这个版本不会向烘豆机发送控制指令。</string>
+	<string>通过低功耗蓝牙连接 E-Meter 烘豆机，读取温度、计时、火力和风力。只有在你主动开始跟随曲线时，才会向烘豆机写入目标温度和 PID 开关。</string>
+	<key>UTImportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>com.somno25.alog</string>
+			<key>UTTypeDescription</key>
+			<string>Artisan Roast Profile</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.json</string>
+			</array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>alog</string>
+				</array>
+			</dict>
+		</dict>
+	</array>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>bluetooth-central</string>

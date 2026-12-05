@@ -64,10 +64,15 @@ struct Telemetry: Equatable {
     init(registers: [Int: UInt16], temperatureOffset: Double = 0) {
         func raw(_ address: Int) -> UInt16? { registers[address] }
         func tenths(_ address: Int) -> Double? { raw(address).map { Double($0) / 10 } }
+        // 温度超过 400 ℃ 不可能是真的（机器没开机或寄存器无效时会读到 0xFFFF 之类的值），当作没有读数
+        func temperature(_ address: Int) -> Double? {
+            guard let value = tenths(address), value <= 400 else { return nil }
+            return value
+        }
 
         seconds = raw(RegisterMap.Address.roastTime).map { Int($0) }
-        beanTemp = tenths(RegisterMap.Address.beanTemp).map { $0 + temperatureOffset }
-        targetTemp = tenths(RegisterMap.Address.targetTemp)
+        beanTemp = temperature(RegisterMap.Address.beanTemp).map { $0 + temperatureOffset }
+        targetTemp = temperature(RegisterMap.Address.targetTemp)
         firePower = tenths(RegisterMap.Address.firePower)
         windPower = tenths(RegisterMap.Address.windPower)
         pidEnabled = raw(RegisterMap.Address.pid).map { $0 == 1 }

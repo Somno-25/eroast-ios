@@ -66,6 +66,53 @@ jobs:
           fi
           tail -n 20 "$LOG"
 
+      - name: 界面截图（演示数据）
+        run: |
+          DEVICE=$(xcrun simctl list devices available | grep -m1 "iPhone " | sed -E 's/.*\(([0-9A-Fa-f-]{36})\).*/\1/')
+          [ -n "$DEVICE" ] || { echo "找不到可用的 iPhone 模拟器"; exit 1; }
+          xcrun simctl bootstatus "$DEVICE" -b
+          xcodebuild build \
+            -project ERoast.xcodeproj \
+            -scheme ERoast \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination "platform=iOS Simulator,id=$DEVICE" \
+            -derivedDataPath build-sim \
+            -quiet \
+            CODE_SIGNING_ALLOWED=NO
+          APP="build-sim/Build/Products/Debug-iphonesimulator/ERoast.app"
+          test -d "$APP" || { echo "没找到 $APP"; ls -R build-sim/Build/Products || true; exit 1; }
+          xcrun simctl install "$DEVICE" "$APP"
+
+          # 每个页面用 --demo-screen 启动一次，等界面稳定后截图
+          rm -rf screenshots
+          mkdir -p screenshots
+          shot() {
+            xcrun simctl terminate "$DEVICE" com.somno25.eroast >/dev/null 2>&1 || true
+            xcrun simctl launch "$DEVICE" com.somno25.eroast --demo-screen "$1" >/dev/null
+            sleep "$2"
+            xcrun simctl io "$DEVICE" screenshot --type=png "screenshots/$3.png"
+          }
+          for SCREEN in roast following empty save settings curves devices records record; do
+            shot "$SCREEN" 4 "$SCREEN"
+          done
+          xcrun simctl ui "$DEVICE" appearance dark
+          shot roast 4 roast-dark
+          shot settings 4 settings-dark
+          xcrun simctl ui "$DEVICE" appearance light
+          xcrun simctl terminate "$DEVICE" com.somno25.eroast >/dev/null 2>&1 || true
+
+          # 缩小一些，方便查看
+          for FILE in screenshots/*.png; do sips -Z 1400 "$FILE" >/dev/null; done
+          ls -lh screenshots
+
+      - name: 上传截图
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenshots
+          path: screenshots
+          retention-days: 14
+
       - name: 编译真机包（不签名）
         run: |
           set -o pipefail
@@ -114,4 +161,4 @@ jobs:
             - 版本：`${{ steps.ver.outputs.version }}` · 构建号：`${{ steps.ver.outputs.build }}`
             - 编译 SDK：`iPhoneOS ${{ steps.sdk.outputs.ios_sdk }}`
             - 架构：arm64，iOS 17+
-            - 这一版只读取数据（温度、计时、火力、风力），不会向烘豆机发送控制指令。
+            - 默认只读取数据（温度、计时、火力、风力）。只有在设置里打开「允许向烘豆机发送指令」并开始跟随曲线时，才会写入目标温度和 PID 开关。

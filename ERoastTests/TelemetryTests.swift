@@ -52,4 +52,58 @@ final class TelemetryTests: XCTestCase {
         XCTAssertFalse(Telemetry(registers: registers((15, 0))).pidEnabled ?? true)
         XCTAssertTrue(Telemetry(registers: registers((15, 1))).pidEnabled ?? false)
     }
+
+    /// 机器没开机或寄存器无效时会读到 0xFFFF，不能当成 6553.5 ℃ 画到曲线上
+    func testImplausibleTemperaturesAreDropped() {
+        let telemetry = Telemetry(registers: registers((4, 0xFFFF), (9, 5000)))
+        XCTAssertNil(telemetry.beanTemp)
+        XCTAssertNil(telemetry.targetTemp)
+        // 火力、风力是百分比，不走这个限制
+        XCTAssertEqual(Telemetry(registers: registers((11, 0xFFFF))).firePower, 6553.5)
+        // 刚好在范围内的高温仍然保留
+        XCTAssertEqual(Telemetry(registers: registers((4, 3000))).beanTemp, 300.0)
+    }
+}
+
+final class DemoDataTests: XCTestCase {
+
+    func testRegistersDecodeToTheSameValuesAsTheCurve() {
+        XCTAssertEqual(DemoData.beanTemp(at: 0), DemoData.chargeTemp, accuracy: 0.0001)
+        XCTAssertTrue(DemoData.beanTemp(at: 300) < DemoData.beanTemp(at: 600))
+        XCTAssertTrue(DemoData.beanTemp(at: 2400) < 215)
+
+        let telemetry = Telemetry(registers: DemoData.registers(at: 480))
+        XCTAssertEqual(telemetry.seconds, 480)
+        XCTAssertEqual(telemetry.beanTemp ?? 0, DemoData.beanTemp(at: 480), accuracy: 0.06)
+        XCTAssertEqual(telemetry.targetTemp ?? 0, DemoData.targetTemp(at: 480), accuracy: 0.06)
+        XCTAssertEqual(telemetry.firePower ?? 0, DemoData.firePower(at: 480), accuracy: 0.06)
+        XCTAssertEqual(telemetry.pidEnabled, true)
+    }
+
+    func testDemoRecordsAreConsistent() {
+        let records = DemoData.records()
+        XCTAssertEqual(records.count, 3)
+        for record in records {
+            XCTAssertEqual(record.samples.count, record.durationSeconds + 1)
+            for event in record.events {
+                XCTAssertTrue(event.second <= record.durationSeconds)
+            }
+        }
+        let washed = records[0]
+        XCTAssertEqual(washed.firstCrack?.second, 470)
+        XCTAssertEqual(washed.developmentSeconds, 160)
+        XCTAssertEqual(washed.developmentPercent ?? 0, 160.0 / 630.0 * 100, accuracy: 0.001)
+        XCTAssertFalse(records[2].finished)
+        // 新的排在前面
+        XCTAssertTrue(records[0].startedAt > records[1].startedAt)
+    }
+
+    func testDemoCurvesHaveTargetsEverySecond() {
+        for curve in DemoData.curves() {
+            XCTAssertEqual(curve.temperatures.count, curve.durationSeconds + 1)
+            XCTAssertNotNil(curve.target(at: 0))
+            XCTAssertNil(curve.target(at: curve.durationSeconds + 1))
+        }
+        XCTAssertEqual(DemoData.curves()[0].markers.map(\.label), ["脱水", "一爆", "出豆"])
+    }
 }

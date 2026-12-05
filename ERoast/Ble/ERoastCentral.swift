@@ -170,6 +170,11 @@ final class ERoastCentral: NSObject, ObservableObject {
     // MARK: - 生命周期
 
     func start() {
+        // 演示模式（CI 截图用）：不碰蓝牙
+        if let screen = Demo.screen {
+            startDemo(screen)
+            return
+        }
         guard central == nil else { return }
         central = CBCentralManager(delegate: self, queue: .main)
         // 上次选中的曲线还在的话，继续显示它
@@ -188,6 +193,58 @@ final class ERoastCentral: NSObject, ObservableObject {
                 self?.refreshOffset()
             }
         }
+    }
+
+    // MARK: - 演示模式
+
+    private var demoSecond = 0
+    private var demoTask: Task<Void, Never>?
+
+    /// 用假数据填满界面：先铺好到 DemoData.now 的曲线和几锅记录，再每秒往下走
+    private func startDemo(_ screen: Demo.Screen) {
+        if roasts.roasts.isEmpty {
+            for record in DemoData.records() { roasts.upsert(record) }
+        }
+        if curves.curves.isEmpty {
+            for curve in DemoData.curves() { curves.upsert(curve) }
+        }
+        selectedCurve = curves.curves.first
+
+        guard screen != .empty, screen != .devices else {
+            if screen == .devices {
+                devices = [
+                    DiscoveredDevice(id: UUID(), name: "E-Meter230 BLE", rssi: -52),
+                    DiscoveredDevice(id: UUID(), name: "E-Meter230 BLE", rssi: -87),
+                ]
+            }
+            return
+        }
+
+        link = .ready(DemoData.deviceName)
+        currentOffset = settings.temperatureOffset
+        for second in 0...DemoData.now {
+            applyDemo(second)
+        }
+        events = DemoData.events()
+        if screen == .following {
+            followCurveID = selectedCurve?.id
+            followState = .active
+        }
+        demoTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                // 被取消的任务不会停在这里，会继续往下执行
+                guard !Task.isCancelled, let self else { return }
+                self.applyDemo(self.demoSecond + 1)
+            }
+        }
+    }
+
+    private func applyDemo(_ second: Int) {
+        demoSecond = second
+        registers = DemoData.registers(at: second)
+        consumeTelemetry()
+        lastDataAt = Date()
     }
 
     // MARK: - 扫描
@@ -488,6 +545,8 @@ final class ERoastCentral: NSObject, ObservableObject {
     private var pendingTargetWrites = 0
 
     private func sendControl(_ command: ControlCommand) {
+        // 演示模式只看界面，不写任何东西
+        guard Demo.screen == nil else { return }
         if case .targetTemperature = command {
             guard pendingTargetWrites == 0 else { return }
             pendingTargetWrites += 1

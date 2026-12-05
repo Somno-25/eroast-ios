@@ -48,6 +48,13 @@ struct RoastView: View {
             .padding(.bottom, 32)
         }
         .onReceive(ticker) { _ in tick.toggle() }
+        .task {
+            // 演示模式：直接打开保存面板
+            if Demo.screen == .save {
+                try? await Task.sleep(for: .milliseconds(600))
+                showSave = true
+            }
+        }
         .sheet(isPresented: $showSave) {
             SaveRecordSheet(record: central.liveRecord)
         }

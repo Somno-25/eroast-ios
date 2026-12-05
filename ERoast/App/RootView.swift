@@ -15,6 +15,17 @@ struct RootView: View {
         case records
     }
 
+    init() {
+        // 演示模式：按启动参数直接打开要截图的页面
+        switch Demo.screen {
+        case .records, .record: _tab = State(initialValue: .records)
+        default: _tab = State(initialValue: .roast)
+        }
+        _showDevices = State(initialValue: Demo.screen == .devices)
+        _showSettings = State(initialValue: Demo.screen == .settings)
+        _showCurves = State(initialValue: Demo.screen == .curves)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             header

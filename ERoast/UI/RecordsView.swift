@@ -5,13 +5,14 @@ import SwiftUI
 struct RecordsView: View {
     @EnvironmentObject var central: ERoastCentral
     @EnvironmentObject var roasts: RoastStore
+    @State private var path: [UUID] = []
 
     private var isFollowing: Bool {
         central.followState == .active
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             Group {
                 if roasts.roasts.isEmpty {
                     empty
@@ -22,6 +23,12 @@ struct RecordsView: View {
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: UUID.self) { id in
                 RoastDetailView(recordID: id)
+            }
+            .task {
+                // 演示模式：直接打开第一锅的详情
+                if Demo.screen == .record, let first = roasts.roasts.first, path.isEmpty {
+                    path = [first.id]
+                }
             }
         }
     }
