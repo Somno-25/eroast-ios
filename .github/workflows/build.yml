@@ -127,6 +127,8 @@ jobs:
           xcrun simctl terminate "$DEVICE" com.apple.DocumentsApp >/dev/null 2>&1 || true
 
           LOG="$RUNNER_TEMP/xcodebuild-uitest.log"
+          # 失败时不能让脚本直接退出，否则看不到日志
+          STATUS=0
           xcodebuild test \
             -project ERoast.xcodeproj \
             -scheme ERoast \
@@ -134,8 +136,7 @@ jobs:
             -destination "platform=iOS Simulator,id=$DEVICE" \
             -derivedDataPath build-sim \
             CODE_SIGNING_ALLOWED=NO \
-            > "$LOG" 2>&1
-          STATUS=$?
+            > "$LOG" 2>&1 || STATUS=$?
           # 把文件选择器里看到的元素和断言结果打印出来
           grep -e 'PICKER TREE' -e 'label:' -e 'TAP ' -e 'FILE ' -e 'XCTAssert' -e ' error: ' -e 'Executed' "$LOG" | sed -E 's/^[0-9-]+T[0-9:.]+Z //' | cut -c1-240 | head -n 160
           if [ "$STATUS" -ne 0 ]; then
