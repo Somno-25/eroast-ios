@@ -101,7 +101,15 @@ final class ERoastCentral: NSObject, ObservableObject {
     private var timeoutTask: Task<Void, Never>?
     private var scanTimeoutTask: Task<Void, Never>?
     private var connectTimeoutTask: Task<Void, Never>?
+    private var discoveryTask: Task<Void, Never>?
     private var settingsObserver: NSObjectProtocol?
+
+    private enum DiscoveryStep {
+        case services
+        case characteristics
+    }
+    private var discoveryStep = DiscoveryStep.services
+    private var discoveredService: CBService?
 
     private struct PendingRead {
         let id: UUID
@@ -237,6 +245,8 @@ final class ERoastCentral: NSObject, ObservableObject {
         wantsConnection = false
         connectTimeoutTask?.cancel()
         connectTimeoutTask = nil
+        discoveryTask?.cancel()
+        discoveryTask = nil
         stopPolling()
         if let peripheral {
             self.peripheral = nil
@@ -258,6 +268,8 @@ final class ERoastCentral: NSObject, ObservableObject {
         wantsConnection = false
         connectTimeoutTask?.cancel()
         connectTimeoutTask = nil
+        discoveryTask?.cancel()
+        discoveryTask = nil
         stopPolling()
         if let peripheral {
             self.peripheral = nil
@@ -535,9 +547,42 @@ final class ERoastCentral: NSObject, ObservableObject {
         peripheral.delegate = self
         self.peripheral = peripheral
         stage = .discoveringServices
+        discoveryStep = .services
+        discoveredService = nil
         appendLog("已连上，读取服务")
-        peripheral.discoverServices(nil)
+        startDiscoveryWatchdog()
         startConnectTimer()
+    }
+
+    /// 连上后分两步读取：先读服务，再读数据通道。每一步 8 秒没有回应就换一种方式重读，两次都不行才报错。
+    private func startDiscoveryWatchdog() {
+        discoveryTask?.cancel()
+        discoveryTask = Task { @MainActor [weak self] in
+            // 官方 app 在连上后等 500 ms 再读服务；这里也稍等一下再发第一个请求
+            try? await Task.sleep(for: .milliseconds(600))
+            var attempts = 0
+            while !Task.isCancelled {
+                guard let self, self.stage == .discoveringServices, let peripheral = self.peripheral else { return }
+                if attempts >= 2 {
+                    self.fail(self.discoveryStep == .services
+                        ? "设备已连上，但没有回应读取服务的请求。可以在 iPhone 的「设置 → 蓝牙」里忽略这台设备后重试。"
+                        : "设备已连上，但没有回应读取数据通道的请求。可以在 iPhone 的「设置 → 蓝牙」里忽略这台设备后重试。")
+                    return
+                }
+                attempts += 1
+                switch self.discoveryStep {
+                case .services:
+                    self.appendLog(attempts == 1 ? "读取 FFE0 服务" : "没有回应，重新读取全部服务")
+                    peripheral.discoverServices(attempts == 1 ? [ERoastConfig.serviceUUID] : nil)
+                case .characteristics:
+                    self.appendLog(attempts == 1 ? "读取数据通道" : "没有回应，重新读取数据通道")
+                    if let service = self.discoveredService {
+                        peripheral.discoverCharacteristics(nil, for: service)
+                    }
+                }
+                try? await Task.sleep(for: .seconds(8))
+            }
+        }
     }
 
     private func handleDisconnect(_ peripheral: CBPeripheral, error: Error?) {
@@ -545,6 +590,8 @@ final class ERoastCentral: NSObject, ObservableObject {
         guard peripheral.identifier == self.peripheral?.identifier else { return }
         connectTimeoutTask?.cancel()
         connectTimeoutTask = nil
+        discoveryTask?.cancel()
+        discoveryTask = nil
         stopPolling()
         self.peripheral = nil
         writeChar = nil
@@ -579,11 +626,16 @@ final class ERoastCentral: NSObject, ObservableObject {
         }
         // 官方 app 的做法：优先用 UUID 含 FFE 的服务
         let services = peripheral.services ?? []
+        appendLog(services.isEmpty ? "服务：（无）" : "服务：\(services.map { $0.uuid.uuidString }.joined(separator: ", "))")
         guard let service = services.first(where: { $0.uuid.uuidString.uppercased().contains("FFE") }) ?? services.first else {
-            fail("这台设备没有提供蓝牙服务，可能不是烘豆机")
+            // 只读 FFE0 没有结果：改为读取全部服务（由 watchdog 在稍后发出）
+            discoveryStep = .services
+            startDiscoveryWatchdog()
             return
         }
-        peripheral.discoverCharacteristics(nil, for: service)
+        discoveredService = service
+        discoveryStep = .characteristics
+        startDiscoveryWatchdog()
     }
 
     private func handleCharacteristics(_ service: CBService, error: Error?) {
@@ -618,6 +670,8 @@ final class ERoastCentral: NSObject, ObservableObject {
         }
         connectTimeoutTask?.cancel()
         connectTimeoutTask = nil
+        discoveryTask?.cancel()
+        discoveryTask = nil
         reconnectAttempts = 0
         currentOffset = settings.temperatureOffset
         registers.removeAll()
