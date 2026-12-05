@@ -167,15 +167,38 @@ jobs:
             - 架构：arm64，iOS 17+
             - 默认只读取数据（温度、计时、火力、风力）。只有在设置里打开「允许向烘豆机发送指令」并开始跟随曲线时，才会写入目标温度和 PID 开关。
 
-      - name: 通知自签源刷新
+      - name: 更新本仓库的自签源（source 分支，发布后立即生效）
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          REPO="$GITHUB_REPOSITORY"
+          # source 分支不存在就建一个
+          gh api "repos/$REPO/git/refs" -f ref=refs/heads/source -f sha="$GITHUB_SHA" >/dev/null 2>&1 || true
+          node scripts/build-source.mjs
+          put() {
+            local path="$1" file="$2" sha
+            sha=$(gh api "repos/$REPO/contents/$path?ref=source" --jq .sha 2>/dev/null || true)
+            local args=(--method PUT -f message="更新 $path" -f content="$(base64 -i "$file" | tr -d '\n')" -f branch=source)
+            [ -n "$sha" ] && args+=(-f sha="$sha")
+            gh api "repos/$REPO/contents/$path" "${args[@]}" --silent
+          }
+          put source.json source.json
+          # 图标只在还没有时上传一次
+          if ! gh api "repos/$REPO/contents/icon.png?ref=source" >/dev/null 2>&1; then
+            put icon.png ERoast/Assets.xcassets/AppIcon.appiconset/icon-1024.png
+          fi
+
+      - name: 通知统一自签源和旧软件源刷新
         if: github.ref == 'refs/heads/main'
         env:
           TOKEN: ${{ secrets.FEED_TOKEN }}
         run: |
-          # 软件源在别的仓库里，默认的 GITHUB_TOKEN 只能写本仓库；
-          # 在仓库设置里加一个对 ios-source、eroast-source 有写权限的访问令牌（名为 FEED_TOKEN）后，发布即可刷新。
+          # 这两个软件源在别的仓库里，默认的 GITHUB_TOKEN 只能写本仓库。
+          # 在仓库设置里加一个对 ios-source、eroast-source 有写权限的访问令牌（名为 FEED_TOKEN）后，发布即可刷新；
+          # 没有的话它们每小时自动刷新一次。本仓库自己的软件源（source 分支）不受影响。
           if [ -z "$TOKEN" ]; then
-            echo "没有配置 FEED_TOKEN，跳过；软件源会在整点后自动刷新"
+            echo "没有配置 FEED_TOKEN，跳过；统一软件源和旧软件源会在一小时内自动刷新"
             exit 0
           fi
           for REPO in Somno-25/ios-source Somno-25/eroast-source; do
