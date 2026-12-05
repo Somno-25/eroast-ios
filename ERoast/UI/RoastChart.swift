@@ -11,9 +11,13 @@ struct RoastChart: View {
 
     /// 图上的一条线
     private struct Series: Identifiable {
+        struct Point {
+            let second: Double
+            let temp: Double
+        }
+
         let name: String
-        let points: [CGPoint]
-        let color: Color
+        let points: [Point]
         let dashed: Bool
         var id: String { name }
     }
@@ -23,25 +27,19 @@ struct RoastChart: View {
         var list: [Series] = []
         if let curve {
             list.append(Series(name: "目标曲线",
-                               points: curve.temperatures.enumerated().map { CGPoint(x: Double($0.offset), y: $0.element) },
-                               color: Theme.fg3.opacity(0.7),
+                               points: curve.temperatures.enumerated().map { Series.Point(second: Double($0.offset), temp: $0.element) },
                                dashed: true))
         }
         list.append(Series(name: "豆温",
-                           points: samples.map { CGPoint(x: Double($0.second), y: $0.beanTemp) },
-                           color: Theme.accent,
+                           points: samples.map { Series.Point(second: Double($0.second), temp: $0.beanTemp) },
                            dashed: false))
         if showsTarget {
             let targets = samples.compactMap { sample in
-                sample.targetTemp.map { CGPoint(x: Double(sample.second), y: $0) }
+                sample.targetTemp.map { Series.Point(second: Double(sample.second), temp: $0) }
             }
-            list.append(Series(name: "目标", points: targets, color: Theme.fg3.opacity(0.8), dashed: true))
+            list.append(Series(name: "目标", points: targets, dashed: true))
         }
         return list
-    }
-
-    private var colors: [String: Color] {
-        Dictionary(uniqueKeysWithValues: series.map { ($0.name, $0.color) })
     }
 
     private var xMax: Int {
@@ -51,7 +49,7 @@ struct RoastChart: View {
     }
 
     private var yMax: Double {
-        let top = series.flatMap(\.points).map(\.y).max() ?? 0
+        let top = series.flatMap(\.points).map(\.temp).max() ?? 0
         // 向上取整到 10 ℃
         return max(220, ((top + 10) / 10).rounded(.down) * 10)
     }
@@ -59,12 +57,7 @@ struct RoastChart: View {
     var body: some View {
         Chart {
             ForEach(series) { series in
-                if series.dashed {
-                    line(series)
-                        .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
-                } else {
-                    line(series)
-                }
+                line(series)
             }
 
             // 事件名放在曲线上方，分两排错开，离得近也不会叠在一起
@@ -79,7 +72,11 @@ struct RoastChart: View {
                     }
             }
         }
-        .chartForegroundStyleScale(colors)
+        .chartForegroundStyleScale([
+            "豆温": Theme.accent,
+            "目标曲线": Theme.fg3.opacity(0.7),
+            "目标": Theme.fg3.opacity(0.8),
+        ])
         .chartLegend(.hidden)
         .chartXScale(domain: 0...xMax)
         .chartYScale(domain: 0...yMax)
@@ -111,12 +108,20 @@ struct RoastChart: View {
         .frame(height: 240)
     }
 
-    private func line(_ series: Series) -> some View {
-        ForEach(series.points, id: \.x) { point in
-            LineMark(
-                x: .value("时间", point.x),
-                y: .value("温度", point.y)
-            )
+    private func line(_ series: Series) -> some ChartContent {
+        ForEach(Array(series.points.enumerated()), id: \.offset) { _, point in
+            if series.dashed {
+                LineMark(
+                    x: .value("时间", point.second),
+                    y: .value("温度", point.temp)
+                )
+                .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
+            } else {
+                LineMark(
+                    x: .value("时间", point.second),
+                    y: .value("温度", point.temp)
+                )
+            }
         }
         .foregroundStyle(by: .value("系列", series.name))
         .interpolationMethod(.linear)

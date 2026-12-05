@@ -2,7 +2,8 @@ name: build
 
 on:
   push:
-    branches: [main]
+    # dev 分支只跑编译、测试和截图，用来快速检查界面；正式版本只从 main 发布
+    branches: [main, dev]
   pull_request:
   workflow_dispatch:
 
@@ -114,6 +115,7 @@ jobs:
           retention-days: 14
 
       - name: 编译真机包（不签名）
+        if: github.ref == 'refs/heads/main'
         run: |
           set -o pipefail
           xcodebuild \
@@ -131,6 +133,7 @@ jobs:
             2>&1 | tail -n 80
 
       - name: 打包成 IPA
+        if: github.ref == 'refs/heads/main'
         run: |
           APP="build/Build/Products/Release-iphoneos/ERoast.app"
           test -d "$APP" || { echo "没找到 $APP"; ls -R build/Build/Products || true; exit 1; }
@@ -142,6 +145,7 @@ jobs:
           ls -lh *.ipa
 
       - name: 上传 artifact
+        if: github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@v4
         with:
           name: ERoast-${{ steps.ver.outputs.tag }}-unsigned-ipa
@@ -162,3 +166,22 @@ jobs:
             - 编译 SDK：`iPhoneOS ${{ steps.sdk.outputs.ios_sdk }}`
             - 架构：arm64，iOS 17+
             - 默认只读取数据（温度、计时、火力、风力）。只有在设置里打开「允许向烘豆机发送指令」并开始跟随曲线时，才会写入目标温度和 PID 开关。
+
+      - name: 通知自签源刷新
+        if: github.ref == 'refs/heads/main'
+        env:
+          TOKEN: ${{ secrets.FEED_TOKEN }}
+        run: |
+          # 软件源在别的仓库里，默认的 GITHUB_TOKEN 只能写本仓库；
+          # 在仓库设置里加一个对 ios-source、eroast-source 有写权限的访问令牌（名为 FEED_TOKEN）后，发布即可刷新。
+          if [ -z "$TOKEN" ]; then
+            echo "没有配置 FEED_TOKEN，跳过；软件源会在整点后自动刷新"
+            exit 0
+          fi
+          for REPO in Somno-25/ios-source Somno-25/eroast-source; do
+            curl -fsS -X POST "https://api.github.com/repos/$REPO/dispatches" \
+              -H "Authorization: Bearer $TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              -d '{"event_type":"release-published"}'
+            echo "已通知 $REPO"
+          done
