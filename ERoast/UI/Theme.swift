@@ -84,4 +84,50 @@ enum Format {
         guard let seconds, seconds >= 0 else { return "--:--" }
         return String(format: "%d:%02d", seconds / 60, seconds % 60)
     }
+
+    // MARK: 日期
+
+    private static let isoFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = .current
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter
+    }()
+
+    private static let artisanFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = .current
+        formatter.dateFormat = "EEE MMM d yyyy"
+        return formatter
+    }()
+
+    private static let timeFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = .current
+        formatter.dateFormat = "HH:mm:ss"
+        return formatter
+    }()
+
+    private static let displayFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = "M月d日 HH:mm"
+        return formatter
+    }()
+
+    private static let dayFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = "M月d日"
+        return formatter
+    }()
+
+    static func isoDate(_ date: Date) -> String { isoFormatter.string(from: date) }
+    static func artisanDate(_ date: Date) -> String { artisanFormatter.string(from: date) }
+    static func clockOfDay(_ date: Date) -> String { timeFormatter.string(from: date) }
+    static func dateTime(_ date: Date) -> String { displayFormatter.string(from: date) }
+    static func day(_ date: Date) -> String { dayFormatter.string(from: date) }
 }

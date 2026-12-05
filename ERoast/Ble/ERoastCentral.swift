@@ -7,13 +7,6 @@ struct DiscoveredDevice: Identifiable, Equatable {
     var rssi: Int
 }
 
-struct TelemetrySample: Identifiable, Equatable {
-    var second: Int
-    var beanTemp: Double
-    var targetTemp: Double?
-    var id: Int { second }
-}
-
 struct LinkStats: Equatable {
     var sent = 0
     var received = 0
@@ -39,11 +32,13 @@ enum ERoastConfig {
     static let maxReconnectAttempts = 3
     static let lastDeviceIDKey = "lastDeviceID"
     static let lastDeviceNameKey = "lastDeviceName"
+    static let selectedCurveKey = "selectedCurveID"
 }
 
-/// 烘豆机的蓝牙连接：扫描、连接、轮询寄存器。
+/// 烘豆机的蓝牙连接：扫描、连接、轮询寄存器，以及曲线跟随。
 ///
-/// 这一版只读取，界面上没有任何地方会调用 `writeRegister`。
+/// 平时只读取；只有用户在设置里打开「允许发送指令」并主动开始跟随后，才会写寄存器
+/// （目标温度 R9 和 PID 开关 R15）。启动、停止、投豆、排豆始终只在机器面板上操作。
 /// 结构沿用 BeanCard 的 SupvanBLEPrinter：一个主线程类同时充当两边的代理，
 /// 系统回调是 nonisolated 的，里面切回主线程再改状态。
 @MainActor
@@ -80,8 +75,28 @@ final class ERoastCentral: NSObject, ObservableObject {
     @Published private(set) var devices: [DiscoveredDevice] = []
     @Published private(set) var registers: [Int: UInt16] = [:]
     @Published private(set) var telemetry: Telemetry?
-    @Published private(set) var samples: [TelemetrySample] = []
+    @Published private(set) var samples: [RoastSample] = []
     @Published private(set) var ror: Double?
+
+    /// 正在记录一锅（计时一开始走就自动开始记录）
+    @Published private(set) var isRecording = false
+    @Published private(set) var events: [RoastEvent] = []
+    @Published private(set) var recordStartedAt: Date?
+
+    enum FollowState: Equatable {
+        case idle
+        case active
+        case finished            // 曲线走完，已自动关闭 PID
+        case interrupted(String) // 连接断开或指令连续失败，机器上的 PID 可能仍开着
+    }
+    /// 曲线跟随的状态
+    @Published private(set) var followState: FollowState = .idle
+    /// 界面上选中的目标曲线，显示为虚线
+    @Published var selectedCurve: RoastCurve? {
+        didSet { UserDefaults.standard.set(selectedCurve?.id.uuidString, forKey: ERoastConfig.selectedCurveKey) }
+    }
+    private var followCurveID: UUID?
+    private var consecutiveWriteFailures = 0
     @Published private(set) var lastDataAt: Date?
     @Published private(set) var stats = LinkStats()
     @Published private(set) var log: [LogEvent] = []
@@ -131,6 +146,8 @@ final class ERoastCentral: NSObject, ObservableObject {
     // MARK: - 设置与上次连接
 
     let settings = AppSettings.shared
+    let roasts = RoastStore.shared
+    let curves = CurveStore.shared
 
     var lastDeviceID: UUID? {
         UserDefaults.standard.string(forKey: ERoastConfig.lastDeviceIDKey).flatMap(UUID.init(uuidString:))
@@ -155,6 +172,12 @@ final class ERoastCentral: NSObject, ObservableObject {
     func start() {
         guard central == nil else { return }
         central = CBCentralManager(delegate: self, queue: .main)
+        // 上次选中的曲线还在的话，继续显示它
+        if selectedCurve == nil,
+           let id = UserDefaults.standard.string(forKey: ERoastConfig.selectedCurveKey).flatMap(UUID.init(uuidString:)),
+           let curve = curves.curves.first(where: { $0.id == id }) {
+            selectedCurve = curve
+        }
         // 温度补偿改了之后，用已读到的寄存器重新算一遍
         settingsObserver = NotificationCenter.default.addObserver(
             forName: UserDefaults.didChangeNotification,
@@ -263,6 +286,7 @@ final class ERoastCentral: NSObject, ObservableObject {
         registers.removeAll()
         telemetry = nil
         ror = nil
+        linkLost()
         link = .idle
         appendLog("已断开")
     }
@@ -284,6 +308,7 @@ final class ERoastCentral: NSObject, ObservableObject {
         registers.removeAll()
         telemetry = nil
         ror = nil
+        linkLost()
         stage = nil
         link = .idle
         lastError = message
@@ -305,10 +330,184 @@ final class ERoastCentral: NSObject, ObservableObject {
         }
     }
 
-    func clearSamples() {
-        samples.removeAll()
+    // MARK: - 记录
+
+    private var recordID = UUID()
+
+    private var connectedName: String {
+        if case .ready(let name) = link { return name }
+        return lastDeviceName
+    }
+
+    /// 正在记录的这一锅
+    private func makeRecord(finished: Bool) -> RoastRecord {
+        RoastRecord(id: recordID,
+                    startedAt: recordStartedAt ?? Date(),
+                    deviceName: connectedName,
+                    samples: samples,
+                    events: events,
+                    finished: finished)
+    }
+
+    /// 界面上正在显示的这一锅（还没保存时用）
+    var liveRecord: RoastRecord { makeRecord(finished: true) }
+
+    private func beginRecording(at second: Int = 0) {
+        isRecording = true
+        // 按烘豆机的计时倒推开始时刻
+        recordStartedAt = Date().addingTimeInterval(-Double(max(0, second)))
+        events = []
+        recordID = UUID()
+    }
+
+    /// 标记一个事件（脱水、一爆、二爆、出豆）
+    func markEvent(_ kind: RoastEventKind) {
+        guard case .ready = link, let telemetry, let second = telemetry.seconds else { return }
+        if !isRecording { beginRecording(at: second) }
+        events.append(RoastEvent(second: second, beanTemp: telemetry.beanTemp ?? 0, kind: kind))
+        appendLog("标记\(kind.label) · \(Format.clock(second))")
+    }
+
+    func saveRecording(beanName: String, weightGrams: Double?, note: String) {
+        var record = makeRecord(finished: true)
+        record.beanName = beanName.trimmingCharacters(in: .whitespaces)
+        record.weightInGrams = weightGrams
+        record.note = note
+        roasts.upsert(record)
+        appendLog("已保存这一锅（\(Format.clock(record.durationSeconds))）")
+        resetRecording()
+    }
+
+    func discardRecording() {
+        resetRecording()
+    }
+
+    /// 切到后台或连接断开时先存一份，免得进程被结束后数据丢失
+    func persistDraft() {
+        guard isRecording, samples.count >= 30 else { return }
+        roasts.upsert(makeRecord(finished: false))
+    }
+
+    private func resetRecording() {
+        isRecording = false
+        recordStartedAt = nil
+        events = []
+        samples = []
         rorTracker = RoRTracker()
         ror = nil
+    }
+
+    /// 连接断开：留下记录的草稿；跟随之中的话提示用户
+    private func linkLost() {
+        persistDraft()
+        if followState == .active {
+            followState = .interrupted("连接断开，已停止跟随。烘豆机上的 PID 可能仍然开着，请在机器面板上确认。")
+        }
+    }
+
+    // MARK: - 曲线跟随
+
+    /// 开始跟随选中的曲线：打开 PID，之后烘豆机计时每走一秒，就把那一秒的目标温度写给机器。
+    /// 需要先在设置里打开「允许发送指令」。返回 false 表示条件不满足，没有开始。
+    @discardableResult
+    func startFollowing() -> Bool {
+        guard settings.allowsControl, case .ready = link,
+              let curve = selectedCurve, curve.durationSeconds > 0 else { return false }
+        followCurveID = curve.id
+        consecutiveWriteFailures = 0
+        followState = .active
+        appendLog("开始跟随「\(curve.name)」，打开 PID")
+        sendControl(.pidOn)
+        if let second = telemetry?.seconds, second > 0 {
+            sendTarget(second)
+        }
+        return true
+    }
+
+    /// 停止跟随并关闭 PID
+    func stopFollowing() {
+        guard followState == .active else { return }
+        followState = .idle
+        appendLog("停止跟随，关闭 PID")
+        sendControl(.pidOff)
+    }
+
+    /// 收起「已停止」的提示
+    func dismissFollowNotice() {
+        switch followState {
+        case .finished, .interrupted: followState = .idle
+        case .idle, .active: break
+        }
+    }
+
+    private enum ControlCommand {
+        case pidOn
+        case pidOff
+        case targetTemperature(Int)
+
+        var address: Int {
+            switch self {
+            case .pidOn, .pidOff: return RegisterMap.Address.pid
+            case .targetTemperature: return RegisterMap.Address.targetTemp
+            }
+        }
+
+        var value: Int {
+            switch self {
+            case .pidOn: return 1
+            case .pidOff: return 0
+            case .targetTemperature(let raw): return raw
+            }
+        }
+
+        var name: String {
+            address == RegisterMap.Address.pid ? "PID" : "目标温度"
+        }
+    }
+
+    private func sendTarget(_ second: Int) {
+        guard let curve = curves.curves.first(where: { $0.id == followCurveID }) else {
+            endFollowing(log: "曲线被删除，停止跟随")
+            return
+        }
+        guard let target = curve.target(at: second) else {
+            endFollowing(log: "曲线走完，停止跟随并关闭 PID")
+            return
+        }
+        // 寄存器是 0.1 ℃ 一个单位，上限 300 ℃
+        sendControl(.targetTemperature(Int((min(300, max(0, target)) * 10).rounded())))
+    }
+
+    private func endFollowing(log message: String) {
+        followState = .finished
+        appendLog(message)
+        sendControl(.pidOff)
+    }
+
+    /// 还在排队或等待应答的目标温度写入。机器没有回应时不堆积旧指令，等下一秒的新值。
+    private var pendingTargetWrites = 0
+
+    private func sendControl(_ command: ControlCommand) {
+        if case .targetTemperature = command {
+            guard pendingTargetWrites == 0 else { return }
+            pendingTargetWrites += 1
+        }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                try await self.writeRegister(address: command.address, value: command.value)
+                self.consecutiveWriteFailures = 0
+            } catch {
+                self.appendLog("写入\(command.name)没有成功：\(error.localizedDescription)")
+                self.consecutiveWriteFailures += 1
+                if self.consecutiveWriteFailures >= 3, self.followState == .active {
+                    self.followState = .interrupted("连续 3 条指令没有得到烘豆机回应，已停止跟随。请在机器面板上确认 PID 已关闭。")
+                }
+            }
+            if case .targetTemperature = command {
+                self.pendingTargetWrites -= 1
+            }
+        }
     }
 
     /// 温度补偿改了之后，把已记录的豆温整体平移，再用最新读数刷新界面。
@@ -515,11 +714,24 @@ final class ERoastCentral: NSObject, ObservableObject {
         guard let second = telemetry.seconds else { return }
         rorTracker.resetIfRewound(to: second)
         if second < (samples.last?.second ?? 0) {
-            samples.removeAll()
+            // 计时被清零：新的一锅开始了，上一锅自动保存
+            if isRecording, samples.count >= 30 {
+                roasts.upsert(makeRecord(finished: true))
+            }
+            resetRecording()
         }
         if let beanTemp = telemetry.beanTemp, samples.last?.second != second {
-            samples.append(TelemetrySample(second: second, beanTemp: beanTemp, targetTemp: telemetry.targetTemp))
+            // 计时还在 0 时只留一个点，等开始走了才算开始记录
+            if !isRecording, second > 0 { beginRecording(at: second) }
+            samples.append(RoastSample(second: second,
+                                       beanTemp: beanTemp,
+                                       targetTemp: telemetry.targetTemp,
+                                       firePower: telemetry.firePower,
+                                       windPower: telemetry.windPower))
             rorTracker.add(second: second, beanTemp: beanTemp)
+            if followState == .active, second > 0 {
+                sendTarget(second)
+            }
         }
         if samples.count > 20_000 {
             samples.removeFirst(samples.count - 20_000)
@@ -607,6 +819,7 @@ final class ERoastCentral: NSObject, ObservableObject {
         registers.removeAll()
         telemetry = nil
         ror = nil
+        linkLost()
         stage = nil
         link = .idle
         guard let error, wantsConnection else { return }

@@ -19,11 +19,27 @@ struct SettingsSheet: View {
                     }
 
                     group("曲线") {
-                        SettingRow(title: "显示目标温度", subtitle: "机器跟随曲线时，在曲线上叠加一条虚线") {
+                        SettingRow(title: "显示目标温度", subtitle: "没有选择目标曲线时，在曲线上叠加机器设定的目标温度虚线") {
                             Toggle("", isOn: $settings.showsTargetLine)
                                 .labelsHidden()
                                 .tint(Theme.fg)
                         }
+                    }
+
+                    group("控制") {
+                        SettingRow(title: "允许向烘豆机发送指令",
+                                   subtitle: settings.allowsControl
+                                       ? "可以在「目标曲线」面板里开始跟随"
+                                       : "打开后才能跟随曲线；平时只读取数据") {
+                            Toggle("", isOn: $settings.allowsControl)
+                                .labelsHidden()
+                                .tint(Theme.fg)
+                        }
+                        Hairline()
+                        Text("跟随曲线时，app 每秒向烘豆机写入目标温度，并打开机器的 PID。app 不提供启动、停止、投豆、排豆按钮，这些仍在机器面板上操作。")
+                            .font(Theme.text(12))
+                            .foregroundStyle(Theme.fg3)
+                            .padding(.vertical, 10)
                     }
 
                     group("连接") {
@@ -104,10 +120,12 @@ struct SettingsSheet: View {
             Text("烘豆 \(versionString)")
                 .font(Theme.text(14, .medium))
                 .foregroundStyle(Theme.fg)
-            Text("用于 E-Meter 烘豆机的只读伴侣。通过低功耗蓝牙读取温度、计时、火力和风力，并把它们画成曲线。")
+            Text("用于 E-Meter 烘豆机的伴侣 app。通过低功耗蓝牙读取温度、计时、火力和风力，把它们画成曲线并记录下来；可以导入 Artisan 曲线，让烘豆机按曲线跟随。")
                 .font(Theme.text(13))
                 .foregroundStyle(Theme.fg2)
-            Text("这个版本不会向烘豆机发送控制指令。启动、停止、投豆、排豆请在机器面板上操作；蓝牙断开后机器可能仍在加热。")
+            Text(settings.allowsControl
+                 ? "只有在你主动开始跟随后，app 才会写入目标温度和 PID 开关。启动、停止、投豆、排豆请在机器面板上操作；蓝牙断开后机器可能仍在加热。"
+                 : "「允许向烘豆机发送指令」没有打开，这个版本不会向烘豆机写入任何数据。启动、停止、投豆、排豆请在机器面板上操作。")
                 .font(Theme.text(13))
                 .foregroundStyle(Theme.fg)
         }

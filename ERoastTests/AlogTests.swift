@@ -1,0 +1,84 @@
+import XCTest
+@testable import ERoast
+
+final class AlogTests: XCTestCase {
+
+    private func record() -> RoastRecord {
+        var record = RoastRecord(startedAt: Date(timeIntervalSince1970: 1_700_000_000),
+                                 deviceName: "E-Meter230 BLE",
+                                 beanName: " preset_direct ",
+                                 weightInGrams: 100,
+                                 samples: (0...120).map {
+            RoastSample(second: $0, beanTemp: 80 + Double($0), targetTemp: 150)
+        })
+        record.events = [
+            RoastEvent(second: 90, beanTemp: 170, kind: .firstCrack),
+            RoastEvent(second: 120, beanTemp: 200, kind: .drop),
+        ]
+        return record
+    }
+
+    func testWriterProducesWhatTheReaderTakes() throws {
+        let data = try AlogWriter.data(for: record())
+        let imported = try AlogReader.read(data)
+
+        XCTAssertEqual(imported.beans, " preset_direct ")
+        XCTAssertEqual(imported.beanTemperatures.count, 121)
+        XCTAssertEqual(imported.beanTemperatures.first ?? 0, 80, accuracy: 0.001)
+        XCTAssertEqual(imported.beanTemperatures.last ?? 0, 200, accuracy: 0.001)
+
+        let object = try XCTUnwrap(AlogReader.parse(String(decoding: data, as: UTF8.self)) as? [String: Any])
+        XCTAssertEqual(object["specialevents"] as? [Int], [90, 120])
+        XCTAssertEqual(object["specialeventsStrings"] as? [String], ["一爆", "出豆"])
+        let computed = try XCTUnwrap(object["computed"] as? [String: Any])
+        XCTAssertEqual(computed["FCs_time"] as? Int, 90)
+        XCTAssertEqual(computed["FCs_BT"] as? Double ?? 0, 170, accuracy: 0.001)
+        XCTAssertEqual(computed["DROP_time"] as? Int, 120)
+        XCTAssertEqual(computed["finishphasetime"] as? Int, 30)
+        XCTAssertEqual(computed["weightin"] as? Double ?? 0, 100, accuracy: 0.001)
+        XCTAssertEqual(object["samplinginterval"] as? Int, 1)
+        XCTAssertEqual(object["roastisodate"] as? String, Format.isoDate(Date(timeIntervalSince1970: 1_700_000_000)))
+    }
+
+    func testReadsPythonStyleDictionary() throws {
+        let text = """
+        {'recording_version': '3.0.2', 'beans': '耶加雪菲', 'timex': [0, 1, 2],
+         'temp1': [100, 110, 120], 'temp2': [80.0, 85.5, 91],
+         'flag': True, 'other': False, 'empty': None, 'note': 'it is fine'}
+        """
+        let imported = try AlogReader.read(text)
+        XCTAssertEqual(imported.beans, "耶加雪菲")
+        XCTAssertEqual(imported.beanTemperatures, [80, 85.5, 91])
+    }
+
+    func testConvertsPythonLiteralsOutsideStringsOnly() {
+        let text = "{'a': True, 'b': 'True None', 'c': None, 'd': False}"
+        let fixed = AlogReader.convertPythonLiterals(text)
+        XCTAssertEqual(fixed, "{'a': true, 'b': 'True None', 'c': null, 'd': false}")
+    }
+
+    func testInterpolatesWhenSamplingIntervalIsNotOneSecond() throws {
+        let text = """
+        {"timex": [0, 2, 4], "temp2": [100, 110, 120], "beans": "x"}
+        """
+        let imported = try AlogReader.read(text)
+        XCTAssertEqual(imported.beanTemperatures.count, 5)
+        XCTAssertEqual(imported.beanTemperatures, [100, 105, 110, 115, 120])
+    }
+
+    func testReportsUnusableFiles() {
+        XCTAssertThrowsError(try AlogReader.read("{not json")) { error in
+            XCTAssertEqual(error as? AlogReader.ReaderError, .notDictionary)
+        }
+        XCTAssertThrowsError(try AlogReader.read("{\"beans\": \"x\"}")) { error in
+            XCTAssertEqual(error as? AlogReader.ReaderError, .noBeanTemperatures)
+        }
+        XCTAssertThrowsError(try AlogReader.read("{\"temp2\": [\"a\"]}")) { error in
+            XCTAssertEqual(error as? AlogReader.ReaderError, .noBeanTemperatures)
+        }
+        // 既不是合法的 UTF-8，长度也不是 UTF-16 的整数倍
+        XCTAssertThrowsError(try AlogReader.read(Data([0xD8, 0x00, 0x00]))) { error in
+            XCTAssertEqual(error as? AlogReader.ReaderError, .notText)
+        }
+    }
+}

@@ -1,21 +1,38 @@
 import Charts
 import SwiftUI
 
-/// 实时曲线：豆温实线；机器在跟随曲线时叠加目标温度虚线。
+/// 温度曲线：豆温实线，可以叠加目标曲线虚线和事件标记。
 struct RoastChart: View {
-    let samples: [TelemetrySample]
+    var samples: [RoastSample]
     var showsTarget = true
+    /// 叠加显示的目标曲线
+    var curve: RoastCurve?
+    var events: [RoastEvent] = []
 
     private var xMax: Int {
-        max(120, (samples.last?.second ?? 0) + 10)
+        let last = max(samples.last?.second ?? 0, curve?.durationSeconds ?? 0)
+        return max(120, last + 10)
     }
 
     private var yMax: Double {
-        max(220, ((samples.map(\.beanTemp).max() ?? 0) + 10) / 10) * 10
+        let top = (samples.map(\.beanTemp) + (curve?.temperatures ?? [])).max() ?? 0
+        return max(220, (top + 10) / 10) * 10
     }
 
     var body: some View {
         Chart {
+            if let curve {
+                ForEach(0..<curve.temperatures.count, id: \.self) { second in
+                    LineMark(
+                        x: .value("时间", second),
+                        y: .value("目标曲线", curve.temperatures[second])
+                    )
+                    .foregroundStyle(Theme.fg3.opacity(0.7))
+                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
+                    .interpolationMethod(.linear)
+                }
+            }
+
             ForEach(samples) { sample in
                 LineMark(
                     x: .value("时间", sample.second),
@@ -33,6 +50,17 @@ struct RoastChart: View {
                     .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
                     .interpolationMethod(.linear)
                 }
+            }
+
+            ForEach(events) { event in
+                RuleMark(x: .value("时间", event.second))
+                    .foregroundStyle(Theme.line2)
+                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [2, 3]))
+                    .annotation(position: .top, alignment: .center, spacing: 4) {
+                        Text(event.kind.label)
+                            .font(Theme.text(10))
+                            .foregroundStyle(Theme.fg2)
+                    }
             }
         }
         .chartXScale(domain: 0...xMax)
@@ -62,5 +90,28 @@ struct RoastChart: View {
             }
         }
         .frame(height: 240)
+    }
+}
+
+/// 曲线列表里的小缩略图
+struct CurvePreview: View {
+    let curve: RoastCurve
+
+    var body: some View {
+        Chart {
+            ForEach(0..<curve.temperatures.count, id: \.self) { second in
+                AreaMark(
+                    x: .value("时间", second),
+                    y: .value("温度", curve.temperatures[second])
+                )
+                .foregroundStyle(Theme.fg3.opacity(0.25))
+                .interpolationMethod(.linear)
+            }
+        }
+        .chartXScale(domain: 0...max(1, curve.durationSeconds))
+        .chartYScale(domain: 0...max(220, (curve.temperatures.max() ?? 0) + 10))
+        .chartXAxis(.hidden)
+        .chartYAxis(.hidden)
+        .frame(height: 36)
     }
 }

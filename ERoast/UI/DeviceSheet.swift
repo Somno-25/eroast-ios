@@ -3,6 +3,7 @@ import SwiftUI
 /// 设备面板：连接状态、搜索与重连、附近的设备，以及用来排查问题的通讯记录和寄存器读数。
 struct DeviceSheet: View {
     @EnvironmentObject var central: ERoastCentral
+    @EnvironmentObject var settings: AppSettings
     @Binding var isPresented: Bool
 
     private static let timeFormatter: DateFormatter = {
@@ -30,7 +31,9 @@ struct DeviceSheet: View {
                         nearbySection
                     }
                     diagnostics
-                    Text("当前版本只读取数据，不会向烘豆机发送任何控制指令。")
+                    Text(settings.allowsControl
+                         ? "只有在你主动开始跟随曲线时，才会写入目标温度和 PID 开关。启动、停止、投豆、排豆仍在机器面板上操作。"
+                         : "「允许向烘豆机发送指令」没有打开，当前只读取数据。")
                         .font(Theme.text(12))
                         .foregroundStyle(Theme.fg3)
                 }

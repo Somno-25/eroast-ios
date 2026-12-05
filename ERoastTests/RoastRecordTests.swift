@@ -1,0 +1,67 @@
+import XCTest
+@testable import ERoast
+
+final class RoastRecordTests: XCTestCase {
+
+    /// 每秒一个点，豆温从 60 ℃ 每秒升 0.2 ℃
+    private func record(seconds: Int) -> RoastRecord {
+        let samples = (0...seconds).map {
+            RoastSample(second: $0, beanTemp: 60 + Double($0) * 0.2, targetTemp: 100, firePower: 50, windPower: 45)
+        }
+        return RoastRecord(startedAt: Date(timeIntervalSince1970: 1_700_000_000),
+                           deviceName: "E-Meter230 BLE",
+                           samples: samples)
+    }
+
+    func testDevelopmentIsMeasuredFromFirstCrack() {
+        var record = record(seconds: 600)
+        record.events = [
+            RoastEvent(second: 480, beanTemp: 196, kind: .firstCrack),
+            RoastEvent(second: 600, beanTemp: 205, kind: .drop),
+        ]
+        XCTAssertEqual(record.durationSeconds, 600)
+        XCTAssertEqual(record.developmentSeconds, 120)
+        XCTAssertEqual(record.developmentPercent ?? 0, 20, accuracy: 0.001)
+        XCTAssertEqual(record.dropTemperature ?? 0, 205, accuracy: 0.001)
+    }
+
+    func testNoFirstCrackMeansNoDevelopment() {
+        let record = record(seconds: 300)
+        XCTAssertNil(record.developmentSeconds)
+        XCTAssertNil(record.developmentPercent)
+        // 没标记出豆时，出豆温度取最后一个点
+        XCTAssertEqual(record.dropTemperature ?? 0, record.samples.last?.beanTemp ?? 0, accuracy: 0.001)
+    }
+
+    func testCurveFromRecordFillsMissingSeconds() {
+        var record = record(seconds: 5)
+        // 去掉第 2、4 秒，中间断了两段
+        record.samples = record.samples.filter { $0.second != 2 && $0.second != 4 }
+        record.beanName = "耶加雪菲"
+        record.events = [RoastEvent(second: 3, beanTemp: 60.6, kind: .firstCrack)]
+
+        let curve = RoastCurve.from(record: record)
+        XCTAssertEqual(curve.name, "耶加雪菲")
+        XCTAssertEqual(curve.temperatures.count, 6)
+        XCTAssertEqual(curve.durationSeconds, 5)
+        // 缺的那一秒沿用前一个值
+        XCTAssertEqual(curve.target(at: 1) ?? 0, curve.target(at: 2) ?? 1, accuracy: 0.0001)
+        XCTAssertEqual(curve.target(at: 3) ?? 0, 60.6, accuracy: 0.0001)
+        XCTAssertNil(curve.target(at: 6))
+        XCTAssertNil(curve.target(at: -1))
+        XCTAssertEqual(curve.markers.map(\.label), ["一爆"])
+        XCTAssertEqual(curve.markers.first?.second, 3)
+    }
+
+    func testCodableRoundTripKeepsEventsAndSamples() throws {
+        var record = record(seconds: 10)
+        record.beanName = "测试"
+        record.weightInGrams = 120
+        record.events = [RoastEvent(second: 5, beanTemp: 61, kind: .drying, note: "")]
+        record.finished = false
+
+        let data = try JSONEncoder().encode(record)
+        let decoded = try JSONDecoder().decode(RoastRecord.self, from: data)
+        XCTAssertEqual(decoded, record)
+    }
+}

@@ -5,6 +5,7 @@ import SwiftUI
 enum CapsuleStyle {
     case primary
     case secondary
+    case danger
 }
 
 /// 胶囊按钮：主按钮深色实心，次按钮浅灰底。
@@ -25,11 +26,11 @@ struct CapsuleButton: View {
         Button(action: action) {
             Text(title)
                 .font(Theme.text(14, .medium))
-                .foregroundStyle(style == .primary ? Theme.bg : Theme.fg)
+                .foregroundStyle(style == .secondary ? Theme.fg : Theme.bg)
                 .lineLimit(1)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 12)
-                .background(Capsule().fill(style == .primary ? Theme.fg : Theme.fill))
+                .background(Capsule().fill(style == .primary ? Theme.fg : (style == .danger ? Theme.red : Theme.fill)))
         }
         .buttonStyle(.plain)
         .disabled(!enabled)

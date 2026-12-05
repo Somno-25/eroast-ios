@@ -1,0 +1,384 @@
+import Charts
+import SwiftUI
+
+/// 「记录」页：烘过的每一锅，点进去看曲线、统计，可以编辑、导出和生成曲线。
+struct RecordsView: View {
+    @EnvironmentObject var central: ERoastCentral
+    @EnvironmentObject var roasts: RoastStore
+
+    private var isFollowing: Bool {
+        central.followState == .active
+    }
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if roasts.roasts.isEmpty {
+                    empty
+                } else {
+                    list
+                }
+            }
+            .toolbar(.hidden, for: .navigationBar)
+            .navigationDestination(for: UUID.self) { id in
+                RoastDetailView(recordID: id)
+            }
+        }
+    }
+
+    private var empty: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "list.bullet.rectangle")
+                .font(.system(size: 28, weight: .regular))
+                .foregroundStyle(Theme.fg3)
+            Text("还没有记录")
+                .font(Theme.text(14, .medium))
+                .foregroundStyle(Theme.fg)
+            Text("连上烘豆机后，计时一开始走就会自动记录；\n烘完点「保存」写下豆名和重量。")
+                .font(Theme.text(13))
+                .foregroundStyle(Theme.fg3)
+                .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var list: some View {
+        List {
+            if isFollowing {
+                Section {
+                    HStack(spacing: 10) {
+                        Image(systemName: "waveform.path")
+                            .foregroundStyle(Theme.fg)
+                        Text("正在跟随「\(central.selectedCurve?.name ?? "")」")
+                            .font(Theme.text(13))
+                            .foregroundStyle(Theme.fg)
+                        Spacer()
+                        Button("停止") {
+                            central.stopFollowing()
+                        }
+                        .font(Theme.text(13, .medium))
+                        .foregroundStyle(Theme.red)
+                    }
+                    .padding(.vertical, 6)
+                }
+                .listRowBackground(Theme.fill.opacity(0.6))
+            }
+            ForEach(roasts.roasts) { record in
+                NavigationLink(value: record.id) {
+                    row(record)
+                }
+                .listRowBackground(Color.clear)
+                .listRowSeparatorTint(Theme.line)
+                .listRowInsets(EdgeInsets(top: 14, leading: 20, bottom: 14, trailing: 20))
+            }
+            .onDelete { offsets in
+                let removed = offsets.map { roasts.roasts[$0] }
+                for record in removed {
+                    roasts.remove(record)
+                }
+            }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .background(Theme.bg)
+    }
+
+    private func row(_ record: RoastRecord) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(record.beanName.isEmpty ? "未命名" : record.beanName)
+                    .font(Theme.text(15, .medium))
+                    .foregroundStyle(Theme.fg)
+                    .lineLimit(1)
+                Spacer()
+                Text(Format.clock(record.durationSeconds))
+                    .font(Theme.number(13, .medium))
+                    .foregroundStyle(Theme.fg)
+            }
+            Text(subtitle(record))
+                .font(Theme.text(12))
+                .foregroundStyle(Theme.fg3)
+                .lineLimit(1)
+            HStack(spacing: 14) {
+                if let firstCrack = record.firstCrack {
+                    tag("一爆 \(Format.clock(firstCrack.second))")
+                }
+                if let percent = record.developmentPercent {
+                    tag(String(format: "发展 %.0f%%", percent))
+                }
+                tag(!record.finished ? "未结束" : "出豆 \(Format.temp(record.dropTemperature)) ℃")
+            }
+        }
+    }
+
+    private func subtitle(_ record: RoastRecord) -> String {
+        var parts = [Format.dateTime(record.startedAt)]
+        if let weight = record.weightInGrams {
+            parts.append(weight == weight.rounded() ? "\(Int(weight)) 克" : String(format: "%.1f 克", weight))
+        }
+        if !record.note.isEmpty { parts.append(record.note) }
+        return parts.joined(separator: " · ")
+    }
+
+    private func tag(_ text: String) -> some View {
+        Text(text)
+            .font(Theme.text(11))
+            .foregroundStyle(Theme.fg2)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(Capsule().fill(Theme.fill))
+    }
+}
+
+/// 一锅的详情
+struct RoastDetailView: View {
+    @EnvironmentObject var central: ERoastCentral
+    @EnvironmentObject var roasts: RoastStore
+    @EnvironmentObject var curves: CurveStore
+    @Environment(\.dismiss) private var dismiss
+
+    let recordID: UUID
+
+    @State private var record: RoastRecord?
+    @State private var exportURLs: [ExportFormat: URL] = [:]
+    @State private var confirmDelete = false
+    @State private var curveMessage: String?
+
+    var body: some View {
+        Group {
+            if let record {
+                content(record)
+            } else {
+                ProgressView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .background(Theme.bg.ignoresSafeArea())
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .destructiveAction) {
+                Button("删除") { confirmDelete = true }
+                    .foregroundStyle(Theme.red)
+            }
+        }
+        .confirmationDialog("删除这一锅？", isPresented: $confirmDelete, titleVisibility: .visible) {
+            Button("删除", role: .destructive) {
+                if let record {
+                    roasts.remove(record)
+                }
+                dismiss()
+            }
+        }
+        .task {
+            guard record == nil else { return }
+            record = roasts.item(with: recordID)
+        }
+        .onChange(of: record) { _, newRecord in
+            guard let newRecord, roasts.item(with: recordID) != nil else { return }
+            roasts.upsert(newRecord)
+            exportURLs = exportLinks(for: newRecord)
+        }
+    }
+
+    private func content(_ record: RoastRecord) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 26) {
+                RoastChart(samples: record.samples, showsTarget: true, events: record.events)
+                stats(record)
+                editSection(record)
+                exportSection
+                curveSection(record)
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 8)
+            .padding(.bottom, 32)
+        }
+    }
+
+    // MARK: - 统计
+
+    private func stats(_ record: RoastRecord) -> some View {
+        VStack(spacing: 0) {
+            DataRow(label: "开始", value: Format.dateTime(record.startedAt))
+            Hairline()
+            DataRow(label: "时长", value: Format.clock(record.durationSeconds))
+            Hairline()
+            DataRow(label: "入豆温度", value: Format.temp(record.samples.first?.beanTemp) + " ℃")
+            Hairline()
+            DataRow(label: "出豆温度", value: Format.temp(record.dropTemperature) + " ℃")
+            if let drying = record.event(.drying) {
+                Hairline()
+                DataRow(label: "脱水", value: "\(Format.clock(drying.second)) · \(Format.temp(drying.beanTemp)) ℃")
+            }
+            if let firstCrack = record.firstCrack {
+                Hairline()
+                DataRow(label: "一爆", value: "\(Format.clock(firstCrack.second)) · \(Format.temp(firstCrack.beanTemp)) ℃")
+            }
+            if let end = record.event(.firstCrackEnd) {
+                Hairline()
+                DataRow(label: "一爆末", value: "\(Format.clock(end.second)) · \(Format.temp(end.beanTemp)) ℃")
+            }
+            if let secondCrack = record.event(.secondCrack) {
+                Hairline()
+                DataRow(label: "二爆", value: "\(Format.clock(secondCrack.second)) · \(Format.temp(secondCrack.beanTemp)) ℃")
+            }
+            if let development = record.developmentSeconds {
+                Hairline()
+                DataRow(label: "发展时间",
+                        value: Format.clock(development) + (record.developmentPercent.map { String(format: "（%.0f %%）", $0) } ?? ""))
+            }
+            if let ror = record.averageRoR {
+                Hairline()
+                DataRow(label: "平均升温率", value: String(format: "%.1f ℃/min", ror))
+            }
+            Hairline()
+            DataRow(label: "设备", value: record.deviceName.isEmpty ? "--" : record.deviceName)
+            if !record.finished {
+                Caption(text: "这锅的记录没有正常结束（app 在记录途中被关闭或断开）。")
+                    .padding(.top, 8)
+            }
+        }
+    }
+
+    // MARK: - 编辑
+
+    private func editSection(_ record: RoastRecord) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            SectionTitle(title: "信息")
+                .padding(.bottom, 4)
+            fieldRow("豆名") {
+                TextField("未命名", text: beanName)
+                    .multilineTextAlignment(.trailing)
+            }
+            Hairline()
+            fieldRow("重量") {
+                HStack(spacing: 4) {
+                    TextField("—", value: weightGrams, format: .number)
+                        .keyboardType(.decimalPad)
+                        .multilineTextAlignment(.trailing)
+                    Text("克").foregroundStyle(Theme.fg3)
+                }
+            }
+            Hairline()
+            fieldRow("备注") {
+                TextField("—", text: note, axis: .vertical)
+                    .lineLimit(1...4)
+                    .multilineTextAlignment(.trailing)
+            }
+        }
+    }
+
+    private func fieldRow<Control: View>(_ label: String, @ViewBuilder control: () -> Control) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 16) {
+            Text(label)
+                .font(Theme.text(13))
+                .foregroundStyle(Theme.fg2)
+            Spacer(minLength: 12)
+            control()
+                .font(Theme.text(14))
+                .foregroundStyle(Theme.fg)
+        }
+        .padding(.vertical, 9)
+    }
+
+    /// 改这一锅的某个字段。只有它还在列表里时才写回，避免把已删除的记录又存回来。
+    private func update(_ change: (inout RoastRecord) -> Void) {
+        guard var updated = record, roasts.item(with: recordID) != nil else { return }
+        change(&updated)
+        record = updated
+    }
+
+    private var beanName: Binding<String> {
+        Binding(
+            get: { record?.beanName ?? "" },
+            set: { value in update { $0.beanName = value } }
+        )
+    }
+
+    private var weightGrams: Binding<Double?> {
+        Binding(
+            get: { record?.weightInGrams },
+            set: { value in update { $0.weightInGrams = value } }
+        )
+    }
+
+    private var note: Binding<String> {
+        Binding(
+            get: { record?.note ?? "" },
+            set: { value in update { $0.note = value } }
+        )
+    }
+
+    private var title: String {
+        if let name = record?.beanName, !name.isEmpty { return name }
+        return "记录"
+    }
+
+    // MARK: - 导出
+
+    private var exportSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SectionTitle(title: "导出")
+            HStack(spacing: 12) {
+                if let url = exportURLs[.alog] {
+                    exportLink("Artisan .alog", url: url)
+                }
+                if let url = exportURLs[.json] {
+                    exportLink("JSON", url: url)
+                }
+            }
+            Text(".alog 可以在电脑版 Artisan 里打开，和以前的烘焙记录放在一起对照。")
+                .font(Theme.text(12))
+                .foregroundStyle(Theme.fg3)
+        }
+    }
+
+    private func exportLink(_ title: String, url: URL) -> some View {
+        ShareLink(item: url) {
+            HStack(spacing: 6) {
+                Image(systemName: "arrow.up.doc")
+                    .font(.system(size: 12, weight: .medium))
+                Text(title)
+                    .font(Theme.text(13, .medium))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(Theme.fg)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 11)
+            .background(Capsule().fill(Theme.fill))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func exportLinks(for record: RoastRecord) -> [ExportFormat: URL] {
+        var links: [ExportFormat: URL] = [:]
+        for format in [ExportFormat.alog, .json] {
+            if let url = try? roasts.exportURL(for: record, as: format) {
+                links[format] = url
+            }
+        }
+        return links
+    }
+
+    // MARK: - 生成曲线
+
+    private func curveSection(_ record: RoastRecord) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SectionTitle(title: "目标曲线")
+            CapsuleButton("用这一锅生成目标曲线", style: .secondary, enabled: record.samples.count >= 2) {
+                if central.followState == .active {
+                    central.stopFollowing()
+                }
+                central.selectedCurve = curves.add(from: record)
+                curveMessage = "已生成并选为当前目标曲线。回到「烘焙」页或打开「目标曲线」面板就可以开始跟随。"
+            }
+            if let curveMessage {
+                Text(curveMessage)
+                    .font(Theme.text(12))
+                    .foregroundStyle(Theme.fg2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
