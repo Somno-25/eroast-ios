@@ -1,0 +1,108 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 读取版本号
+        id: ver
+        run: |
+          V=$(grep -m1 'MARKETING_VERSION' project.yml | sed 's/.*MARKETING_VERSION:[[:space:]]*//' | tr -d '"' | tr -d ' ')
+          if [ -z "$V" ]; then echo "读不到 MARKETING_VERSION"; exit 1; fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "build=${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+          echo "tag=v$V.${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+          echo "版本 v$V · build ${{ github.run_number }}"
+
+      - name: 检查 Xcode 与 iOS SDK
+        id: sdk
+        run: |
+          xcodebuild -version
+          SDK_VER=$(xcrun --sdk iphoneos --show-sdk-version)
+          echo "iPhoneOS SDK: $SDK_VER"
+          echo "ios_sdk=$SDK_VER" >> "$GITHUB_OUTPUT"
+
+      - name: 装 XcodeGen
+        run: brew install xcodegen
+
+      - name: 生成工程
+        run: xcodegen generate
+
+      - name: 单元测试（模拟器）
+        run: |
+          DEVICE=$(xcrun simctl list devices available | grep -m1 "iPhone " | sed -E 's/.*\(([0-9A-Fa-f-]{36})\).*/\1/')
+          if [ -z "$DEVICE" ]; then echo "找不到可用的 iPhone 模拟器"; xcrun simctl list devices available; exit 1; fi
+          echo "simulator: $DEVICE"
+          set -o pipefail
+          xcodebuild test \
+            -project ERoast.xcodeproj \
+            -scheme ERoast \
+            -destination "platform=iOS Simulator,id=$DEVICE" \
+            CODE_SIGNING_ALLOWED=NO \
+            2>&1 | tail -n 80
+
+      - name: 编译真机包（不签名）
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project ERoast.xcodeproj \
+            -scheme ERoast \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            -quiet \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            MARKETING_VERSION="${{ steps.ver.outputs.version }}" \
+            CURRENT_PROJECT_VERSION="${{ steps.ver.outputs.build }}" \
+            2>&1 | tail -n 80
+
+      - name: 打包成 IPA
+        run: |
+          APP="build/Build/Products/Release-iphoneos/ERoast.app"
+          test -d "$APP" || { echo "没找到 $APP"; ls -R build/Build/Products || true; exit 1; }
+          rm -rf Payload ERoast-unsigned.ipa
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          rm -rf Payload/ERoast.app/_CodeSignature
+          zip -qry "ERoast-${{ steps.ver.outputs.tag }}-unsigned.ipa" Payload
+          ls -lh *.ipa
+
+      - name: 上传 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ERoast-${{ steps.ver.outputs.tag }}-unsigned-ipa
+          path: "*.ipa"
+          retention-days: 30
+
+      - name: 建 Release 并附上 IPA
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: 烘豆 ${{ steps.ver.outputs.version }} (build ${{ steps.ver.outputs.build }})
+          files: "*.ipa"
+          fail_on_unmatched_files: true
+          body: |
+            **烘豆 ERoast 未签名 IPA**（用 Sideloadly + Apple ID 自签安装）。
+            - 版本：`${{ steps.ver.outputs.version }}` · 构建号：`${{ steps.ver.outputs.build }}`
+            - 编译 SDK：`iPhoneOS ${{ steps.sdk.outputs.ios_sdk }}`
+            - 架构：arm64，iOS 17+
+            - 这一版只读取数据（温度、计时、火力、风力），不会向烘豆机发送控制指令。
