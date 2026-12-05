@@ -133,6 +133,10 @@ struct CurveSheet: View {
                     makeCurve()
                 }
             }
+            Text("点「导入」后，在弹出的「文件」里点右下角的「浏览」，再进「我的 iPhone」或「iCloud 云盘」找到 .alog 文件。也可以在「文件」里长按 .alog，选「共享 → 烘豆」。")
+                .font(Theme.text(12))
+                .foregroundStyle(Theme.fg3)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 

@@ -40,6 +40,8 @@
 			<string>Viewer</string>
 			<key>LSHandlerRank</key>
 			<string>Alternate</string>
+			<key>LSSupportsOpeningDocumentsInPlace</key>
+			<false/>
 			<key>LSItemContentTypes</key>
 			<array>
 				<string>com.somno25.alog</string>

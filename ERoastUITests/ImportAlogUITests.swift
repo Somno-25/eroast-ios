@@ -62,7 +62,15 @@ final class ImportAlogUITests: XCTestCase {
     /// 把界面上有文字的元素打印出来，从 CI 日志里能看到文件选择器里到底有什么
     private func dump(_ app: XCUIApplication, _ stage: String) {
         print("PICKER TREE [\(stage)] begin")
+        var count = 0
         for line in app.debugDescription.split(separator: "\n") where line.contains("label:") {
+            // 刚打开时后面的面板元素也在，只看按钮，避免太长
+            if stage == "刚打开" && !line.contains("Button,") { continue }
+            count += 1
+            if count > 45 {
+                print("…")
+                break
+            }
             print(String(line).trimmingCharacters(in: .whitespaces).prefix(220))
         }
         print("PICKER TREE end")
