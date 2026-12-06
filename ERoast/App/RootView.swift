@@ -60,8 +60,11 @@ struct RootView: View {
         .onChange(of: scenePhase) { _, phase in
             // 切到后台时先把记录存一份，免得进程被结束后数据丢失
             if phase == .background { central.persistDraft() }
-            // 回到前台时看看 app 的文件夹里有没有新的 .alog
-            if phase == .active { central.importCurvesFromDocuments() }
+            // 回到前台时看看 app 的文件夹里有没有新的 .alog；没连上就去连上一次的烘豆机
+            if phase == .active {
+                central.importCurvesFromDocuments()
+                central.connectRemembered()
+            }
         }
         // 在「文件」里长按 .alog → 共享 → 烘豆
         .onOpenURL { url in

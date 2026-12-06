@@ -110,10 +110,11 @@ final class ERoastCentral: NSObject, ObservableObject {
     @Published private(set) var controlFeedback: ControlFeedback?
     private var feedbackTask: Task<Void, Never>?
 
-    /// 正在记录一锅（计时一开始走就自动开始记录）
+    /// 正在记录一锅（计时一开始走就自动开始记录，并自动存进「记录」）
     @Published private(set) var isRecording = false
-    /// 这一锅已经保存过：计时没清零之前不再重新记录，免得同一锅存成两条
-    private var recordingArchived = false
+    /// 这一段时间确实在烘豆：豆温在升。连上时计时已经在走、温度却一直不升的那些点
+    /// （上一锅结束后计时没有清零）不算一锅，不会写进记录。
+    private var recordingConfirmed = false
     @Published private(set) var events: [RoastEvent] = []
     @Published private(set) var recordStartedAt: Date?
 
@@ -337,9 +338,12 @@ final class ERoastCentral: NSObject, ObservableObject {
 
     // MARK: - 连接
 
-    func connect(_ id: UUID) {
+    /// 连接一台设备。automatic 为 true 表示是 app 自己发起的（启动时或回到前台时
+    /// 连接上一次的烘豆机），超时时的提示不同。
+    func connect(_ id: UUID, automatic: Bool = false) {
         guard let central, central.state == .poweredOn else { return }
         stopScan()
+        isAutoConnect = automatic
         // 同一台设备已经在连或已连上：不用重复发起。
         // 换另一台：先取消旧的，并把它从当前设备里移除，这样它迟到的断开回调会被忽略。
         if let previous = peripheral {
@@ -424,9 +428,26 @@ final class ERoastCentral: NSObject, ObservableObject {
             // 被取消的任务不会停在这里，会继续往下执行；必须先确认自己没有被取消，
             // 而且仍然是这一次连接，否则会把刚连上的设备误判成超时并断开。
             guard !Task.isCancelled, let self, self.connectAttemptID == attempt, self.stage != nil else { return }
-            self.fail("\(Int(timeout)) 秒内没有连上（停在「\(self.stageText)」）。"
-                + "请确认烘豆机已通电，并且没有连着其他手机或 app，然后重试。")
+            if self.isAutoConnect {
+                self.fail("没有找到上一次连接的烘豆机（\(Int(timeout)) 秒内没有连上）。打开烘豆机后点「连接」。")
+            } else {
+                self.fail("\(Int(timeout)) 秒内没有连上（停在「\(self.stageText)」）。"
+                    + "请确认烘豆机已通电，并且没有连着其他手机或 app，然后重试。")
+            }
         }
+    }
+
+    // MARK: - 自动连接
+
+    private var isAutoConnect = false
+
+    /// 连接过一次之后，app 启动时和回到前台时都会自己去连那一台，不用再点。
+    @discardableResult
+    func connectRemembered() -> Bool {
+        guard Demo.screen == nil, let central, central.state == .poweredOn,
+              link == .idle, !isScanning, let id = lastDeviceID else { return false }
+        connect(id, automatic: true)
+        return true
     }
 
     // MARK: - 记录
@@ -468,35 +489,29 @@ final class ERoastCentral: NSObject, ObservableObject {
             return
         }
         if !isRecording { beginRecording(at: second) }
+        // 用户在标记事件，说明确实在烘豆
+        recordingConfirmed = true
         events.append(RoastEvent(second: second, beanTemp: telemetry.beanTemp ?? 0, kind: kind))
         appendLog("标记\(kind.label) · \(Format.clock(second))")
+        // 标了出豆，这一锅就算结束了
+        saveProgress(finished: kind == .drop)
     }
 
-    /// 保存这一锅。保存后曲线留在屏幕上；烘豆机的计时清零之前不会再记一条。
-    func saveRecording(beanName: String, weightGrams: Double?, note: String) {
-        var record = makeRecord(finished: true)
-        record.beanName = beanName.trimmingCharacters(in: .whitespaces)
-        record.weightInGrams = weightGrams
-        record.note = note
-        roasts.upsert(record)
-        appendLog("已保存这一锅（\(Format.clock(record.durationSeconds))）")
-        isRecording = false
-        recordingArchived = true
-    }
-
-    func discardRecording() {
-        resetRecording()
+    /// 把正在记的这一锅写进「记录」。同一锅始终是同一条记录，反复写入不会重复：
+    /// 烘豆途中按「没有结束」存，标了出豆或计时清零时改成「已结束」。
+    private func saveProgress(finished: Bool) {
+        guard isRecording, recordingConfirmed else { return }
+        roasts.upsert(makeRecord(finished: finished))
     }
 
     /// 切到后台或连接断开时先存一份，免得进程被结束后数据丢失
     func persistDraft() {
-        guard isRecording, samples.count >= 30 else { return }
-        roasts.upsert(makeRecord(finished: false))
+        saveProgress(finished: false)
     }
 
     private func resetRecording() {
         isRecording = false
-        recordingArchived = false
+        recordingConfirmed = false
         recordStartedAt = nil
         events = []
         samples = []
@@ -583,6 +598,26 @@ final class ERoastCentral: NSObject, ObservableObject {
                 throw error
             }
             return "地址\(address)=\(next)"
+        }
+    }
+
+    /// 把火力或风力直接设成一个百分比（0–100），由输入框调用。
+    func setPower(_ address: Int, name: String, percent: Double) {
+        let raw = Int((min(100, max(0, percent)) * 10).rounded())
+        let base = commandedValue(at: address)
+        if base == raw {
+            showFeedback(.ok, "\(name)已经是 \(String(format: "%.1f", Double(raw) / 10)) %")
+            return
+        }
+        commandValues[address] = raw
+        performControl("\(name)设为 \(String(format: "%.1f", Double(raw) / 10)) %") {
+            do {
+                try await self.writeRegister(address: address, value: raw)
+            } catch {
+                self.commandValues[address] = nil
+                throw error
+            }
+            return "地址\(address)=\(raw)"
         }
     }
 
@@ -1033,15 +1068,13 @@ final class ERoastCentral: NSObject, ObservableObject {
         guard let second = telemetry.seconds else { return }
         rorTracker.resetIfRewound(to: second)
         if second < (samples.last?.second ?? 0) {
-            // 计时被清零：新的一锅开始了。上一锅记了东西、还没有保存过的，自动保存
-            if isRecording, samples.count >= 30 {
-                roasts.upsert(makeRecord(finished: true))
-            }
+            // 计时被清零：新的一锅开始了，上一锅自动存进「记录」
+            saveProgress(finished: true)
             resetRecording()
         }
         if let beanTemp = telemetry.beanTemp, samples.last?.second != second {
             // 计时还在 0 时只留一个点，等开始走了才算开始记录
-            if !isRecording, !recordingArchived, second > 0 { beginRecording(at: second) }
+            if !isRecording, second > 0 { beginRecording(at: second) }
             samples.append(RoastSample(second: second,
                                        beanTemp: beanTemp,
                                        targetTemp: telemetry.targetTemp,
@@ -1050,6 +1083,17 @@ final class ERoastCentral: NSObject, ObservableObject {
             rorTracker.add(second: second, beanTemp: beanTemp)
             if followState == .active, second > 0 {
                 sendTarget(second)
+            }
+            if isRecording {
+                if !recordingConfirmed, samples.count > 30,
+                   beanTemp - samples[samples.count - 31].beanTemp > 0.5 {
+                    // 半分钟内豆温升了，这是一锅
+                    recordingConfirmed = true
+                    saveProgress(finished: false)
+                } else if recordingConfirmed, samples.count % 15 == 0 {
+                    // 烘豆途中每 15 秒存一次，app 被关掉也不会丢整锅
+                    saveProgress(finished: false)
+                }
             }
         }
         if samples.count > 20_000 {
@@ -1068,6 +1112,11 @@ final class ERoastCentral: NSObject, ObservableObject {
         switch state {
         case .poweredOn:
             if case .unavailable = link { link = .idle }
+            // 蓝牙一开就先去连上一次的烘豆机；连不上再按原来的流程搜索
+            if connectRemembered() {
+                autoScan = false
+                return
+            }
             if autoScan { scan() }
         case .poweredOff:
             fail("手机蓝牙已关闭")

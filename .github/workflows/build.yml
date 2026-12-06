@@ -95,7 +95,7 @@ jobs:
             sleep "$2"
             xcrun simctl io "$DEVICE" screenshot --type=png "screenshots/$3.png"
           }
-          for SCREEN in roast following empty save settings curves devices records record; do
+          for SCREEN in roast following empty settings curves devices records record; do
             shot "$SCREEN" 6 "$SCREEN"
           done
           xcrun simctl ui "$DEVICE" appearance dark

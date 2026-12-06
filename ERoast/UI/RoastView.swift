@@ -7,7 +7,6 @@ struct RoastView: View {
     @EnvironmentObject var settings: AppSettings
     @Binding var showDevices: Bool
     @Binding var showCurves: Bool
-    @State private var showSave = false
 
     /// 每秒跳一次，让「数据 N 秒前」保持准确
     @State private var tick = false
@@ -24,7 +23,7 @@ struct RoastView: View {
         isReady ? central.telemetry : nil
     }
 
-    /// 断开后保留已画的曲线，方便把这一锅保存下来
+    /// 断开后保留已画的曲线，这一锅已经自动存进「记录」
     private var hasChart: Bool {
         isReady || !central.samples.isEmpty
     }
@@ -54,16 +53,6 @@ struct RoastView: View {
             }
         }
         .onReceive(ticker) { _ in tick.toggle() }
-        .task {
-            // 演示模式：直接打开保存面板
-            if Demo.screen == .save {
-                try? await Task.sleep(for: .milliseconds(600))
-                showSave = true
-            }
-        }
-        .sheet(isPresented: $showSave) {
-            SaveRecordSheet(record: central.liveRecord)
-        }
     }
 
     // MARK: - 读数
@@ -340,10 +329,7 @@ struct RoastView: View {
                 stepButton("minus") {
                     central.adjust(address, name: name, byTenths: -stepTenths)
                 }
-                Text(value.map { String(format: "%.1f %%", $0) } ?? "--")
-                    .font(Theme.number(15, .medium))
-                    .foregroundStyle(Theme.fg)
-                    .frame(maxWidth: .infinity)
+                PowerField(address: address, name: name, value: value)
                 stepButton("plus") {
                     central.adjust(address, name: name, byTenths: stepTenths)
                 }
@@ -369,22 +355,12 @@ struct RoastView: View {
     private var record: RoastRecord { central.liveRecord }
 
     private var recordingBar: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                HStack(spacing: 6) {
-                    Circle().fill(Theme.accent).frame(width: 6, height: 6)
-                    Text("记录中 · \(Format.clock(central.samples.last?.second))")
-                        .font(Theme.text(13, .medium))
-                        .foregroundStyle(Theme.fg)
-                }
-                Spacer()
-                CapsuleButton("保存") {
-                    showSave = true
-                }
-                .frame(width: 72)
-            }
-            // 固定三列：标上时刻后按钮会变长，排成一行放不下
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .leading), count: 3), spacing: 8) {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("事件 · 自动记录")
+                .font(Theme.text(12, .medium))
+                .foregroundStyle(Theme.fg3)
+            // 按钮按内容宽度排，放不下就换行
+            WrapLayout(spacing: 8) {
                 ForEach(Self.quickEvents) { kind in
                     eventChip(kind)
                 }
@@ -432,5 +408,66 @@ struct RoastView: View {
             .font(Theme.text(12))
             .foregroundStyle(Theme.fg2)
         }
+    }
+}
+
+/// 火力、风力的数值：点一下可以直接输入 0–100 的百分比，旁边的加减号仍然能用。
+private struct PowerField: View {
+    let address: Int
+    let name: String
+    /// 机器上现在的值（%）
+    let value: Double?
+    @EnvironmentObject var central: ERoastCentral
+    @State private var text = ""
+    @FocusState private var focused: Bool
+
+    private static func display(_ value: Double?) -> String {
+        value.map { String(format: "%.1f %%", $0) } ?? "--"
+    }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            TextField("0–100", text: $text)
+                .keyboardType(.decimalPad)
+                .focused($focused)
+                .multilineTextAlignment(.trailing)
+                .font(Theme.number(15, .medium))
+                .foregroundStyle(Theme.fg)
+                .frame(maxWidth: .infinity)
+                .onSubmit(commit)
+                .onChange(of: focused) { _, isFocused in
+                    if isFocused {
+                        // 开始输入时只留数字
+                        text = value.map { String(format: "%.1f", $0) } ?? ""
+                    } else {
+                        commit()
+                    }
+                }
+                .onChange(of: value) { _, newValue in
+                    // 没在输入时跟着机器的读数变
+                    if !focused { text = Self.display(newValue) }
+                }
+            if focused {
+                Button("确定") {
+                    commit()
+                    focused = false
+                }
+                .font(Theme.text(12, .medium))
+                .foregroundStyle(Theme.bg)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Capsule().fill(Theme.fg))
+                .buttonStyle(PressFeedback())
+            }
+        }
+        .onAppear { text = Self.display(value) }
+    }
+
+    private func commit() {
+        defer { text = Self.display(central.commandedValue(at: address).map { Double($0) / 10 }) }
+        guard let percent = Double(text.trimmingCharacters(in: .whitespaces)), percent >= 0, percent <= 100 else { return }
+        // 值没有变就不发指令
+        if let value, abs(value - percent) < 0.05 { return }
+        central.setPower(address, name: name, percent: percent)
     }
 }

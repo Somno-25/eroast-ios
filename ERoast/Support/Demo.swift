@@ -7,7 +7,6 @@ enum Demo {
         case roast        // 烘焙页，记录到一半
         case following    // 烘焙页，正在跟随曲线
         case empty        // 烘焙页，没有连接
-        case save         // 保存面板
         case settings
         case curves
         case devices

@@ -1,9 +1,8 @@
 import SwiftUI
 
-/// 设备面板：连接状态、搜索与重连、附近的设备，以及用来排查问题的通讯记录和寄存器读数。
+/// 设备面板：连接状态、附近的设备、断开。用来排查问题的记录默认收起。
 struct DeviceSheet: View {
     @EnvironmentObject var central: ERoastCentral
-    @EnvironmentObject var settings: AppSettings
     @Binding var isPresented: Bool
 
     private static let timeFormatter: DateFormatter = {
@@ -25,27 +24,42 @@ struct DeviceSheet: View {
         VStack(spacing: 0) {
             SheetHeader(title: "设备") { isPresented = false }
             ScrollView {
-                VStack(alignment: .leading, spacing: 26) {
+                VStack(alignment: .leading, spacing: 24) {
                     statusSection
-                    if !isReady {
-                        nearbySection
+                    if !isReady && !isConnecting {
+                        deviceList
                     }
                     diagnostics
-                    Text("启动、停止、投豆和火力、风力的调节都是直接发给烘豆机的指令。")
-                        .font(Theme.text(12))
-                        .foregroundStyle(Theme.fg3)
                 }
                 .padding(.horizontal, 24)
                 .padding(.bottom, 32)
             }
         }
+        // 打开面板时还没连上，就先找一次烘豆机
+        .onAppear {
+            if !isReady, !isConnecting, !central.isScanning { central.scan() }
+        }
     }
 
-    // MARK: - 状态与操作
+    // MARK: - 状态
 
     private var statusSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            StatusLabel(text: statusText, color: statusColor)
+            HStack(spacing: 10) {
+                StatusLabel(text: statusText, color: statusColor)
+                Text(deviceName)
+                    .font(Theme.text(13))
+                    .foregroundStyle(Theme.fg3)
+                    .lineLimit(1)
+                Spacer()
+                if isReady {
+                    CapsuleButton("断开") { central.disconnect() }
+                        .frame(width: 76)
+                } else if isConnecting {
+                    CapsuleButton("取消") { central.disconnect() }
+                        .frame(width: 76)
+                }
+            }
             if isConnecting {
                 Text("正在连接 · \(central.stageText)")
                     .font(Theme.text(12))
@@ -57,7 +71,6 @@ struct DeviceSheet: View {
                     .foregroundStyle(isConnecting ? Theme.fg3 : Theme.fg2)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            actions
         }
     }
 
@@ -78,49 +91,58 @@ struct DeviceSheet: View {
         }
     }
 
-    @ViewBuilder
-    private var actions: some View {
-        if isReady {
-            CapsuleButton("断开") { central.disconnect() }
-        } else if isConnecting {
-            CapsuleButton("取消连接") { central.disconnect() }
-        } else {
-            HStack(spacing: 12) {
-                if let id = central.lastDeviceID {
-                    CapsuleButton("重新连接", style: .primary) { central.connect(id) }
-                }
-                CapsuleButton(central.isScanning ? "搜索中…" : "搜索设备") {
-                    if central.isScanning {
-                        central.stopScan()
-                    } else {
-                        central.scan()
-                    }
-                }
-            }
-        }
+    private var deviceName: String {
+        if case .ready(let name) = central.link { return name }
+        if case .connecting(let name) = central.link { return name }
+        return central.lastDeviceName
     }
 
-    // MARK: - 附近的设备
+    // MARK: - 设备列表
 
-    private var nearbySection: some View {
+    /// 上一次连过的烘豆机排在最前面。它不在搜索结果里时也列出来，点一下就能连。
+    private var rememberedDevice: DiscoveredDevice? {
+        guard let id = central.lastDeviceID else { return nil }
+        return DiscoveredDevice(id: id, name: central.lastDeviceName.isEmpty ? "E-Meter" : central.lastDeviceName, rssi: 0)
+    }
+
+    private var nearbyDevices: [DiscoveredDevice] {
+        central.devices.filter { $0.id != central.lastDeviceID }
+    }
+
+    private var deviceList: some View {
         VStack(alignment: .leading, spacing: 4) {
-            SectionTitle(title: "附近的设备")
-            if central.devices.isEmpty {
+            SectionTitle(title: "烘豆机", trailing: central.isScanning ? "搜索中…" : nil)
+            if let device = rememberedDevice {
+                deviceRow(device, caption: "上次连接")
+            }
+            ForEach(nearbyDevices) { device in
+                deviceRow(device, caption: "信号 \(device.rssi) dBm")
+            }
+            if rememberedDevice == nil, central.devices.isEmpty {
                 Caption(text: central.isScanning
                         ? "正在搜索名字以 E-Meter 开头的设备…"
-                        : "点「搜索设备」查找。请确认烘豆机已通电，并且没有连着其他手机。")
+                        : "没有找到烘豆机。请确认它已通电，并且没有连着其他手机。")
                     .padding(.vertical, 8)
-            } else {
-                ForEach(central.devices) { device in
-                    deviceRow(device)
+            }
+            Button(central.isScanning ? "停止搜索" : "重新搜索") {
+                if central.isScanning {
+                    central.stopScan()
+                } else {
+                    central.scan()
                 }
             }
+            .font(Theme.text(12, .medium))
+            .foregroundStyle(Theme.fg2)
+            .buttonStyle(.plain)
+            .padding(.vertical, 8)
+            Text("连接过一次之后，app 启动时会自动连接这台烘豆机。")
+                .font(Theme.text(11))
+                .foregroundStyle(Theme.fg3)
         }
     }
 
-    private func deviceRow(_ device: DiscoveredDevice) -> some View {
-        let connectingHere = isConnecting && device.id == central.lastDeviceID
-        return Button {
+    private func deviceRow(_ device: DiscoveredDevice, caption: String) -> some View {
+        Button {
             central.connect(device.id)
         } label: {
             HStack {
@@ -129,14 +151,14 @@ struct DeviceSheet: View {
                         .font(Theme.text(14, .medium))
                         .foregroundStyle(Theme.fg)
                         .lineLimit(1)
-                    Text(device.rssi == 0 ? "已由系统连接" : "信号 \(device.rssi) dBm")
+                    Text(caption)
                         .font(Theme.text(12))
                         .foregroundStyle(Theme.fg3)
                 }
                 Spacer()
-                Text(connectingHere ? "连接中" : "连接")
+                Text("连接")
                     .font(Theme.text(13, .medium))
-                    .foregroundStyle(connectingHere ? Theme.fg3 : Theme.fg)
+                    .foregroundStyle(Theme.fg)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 7)
                     .background(Capsule().fill(Theme.fill))
@@ -144,85 +166,82 @@ struct DeviceSheet: View {
             .padding(.vertical, 10)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .disabled(connectingHere)
+        .buttonStyle(PressFeedback())
     }
 
-    // MARK: - 诊断
+    // MARK: - 排查问题
 
     /// 暂停通讯记录时显示的那一份；nil 表示跟着实时更新
     @State private var frozenLog: [ERoastCentral.LogEvent]?
     @State private var copied = false
 
+    /// 平时不占地方，出问题时才展开
     private var diagnostics: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            notesSection
-            DisclosureSection("通讯记录", expanded: true) {
-                VStack(alignment: .leading, spacing: 8) {
-                    // 连着烘豆机时每一帧都在往里加，记录会不停往上跳；可以暂停下来慢慢看
-                    Button(frozenLog == nil ? "暂停刷新" : "继续刷新") {
-                        frozenLog = frozenLog == nil ? central.log : nil
+        DisclosureSection("排查问题用的记录") {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack {
+                    Text("操作记录")
+                        .font(Theme.text(12, .medium))
+                        .foregroundStyle(Theme.fg2)
+                    Spacer()
+                    Button(copied ? "已复制" : "复制") {
+                        UIPasteboard.general.string = lines(central.notes)
+                        copied = true
+                        Task {
+                            try? await Task.sleep(for: .seconds(2))
+                            copied = false
+                        }
                     }
                     .font(Theme.text(12, .medium))
                     .foregroundStyle(Theme.fg)
                     .buttonStyle(.plain)
-                    let events = frozenLog ?? central.log
-                    ForEach(events.prefix(40)) { event in
-                        HStack(alignment: .firstTextBaseline, spacing: 10) {
-                            Text(Self.timeFormatter.string(from: event.time))
-                                .foregroundStyle(Theme.fg3)
-                            Text(event.text)
-                                .foregroundStyle(Theme.fg2)
-                        }
-                        .font(Theme.number(11))
-                    }
-                    if events.isEmpty {
-                        Text("还没有通讯记录")
-                            .font(Theme.text(12))
-                            .foregroundStyle(Theme.fg3)
-                    }
+                    .disabled(central.notes.isEmpty)
                 }
-            }
-            if isReady {
-                DisclosureSection("寄存器 R0–R29", expanded: true) {
-                    registerGrid
+                ForEach(central.notes.prefix(30)) { event in
+                    Text(event.text)
+                        .font(Theme.text(12))
+                        .foregroundStyle(Theme.fg2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
-            }
-            Text("通讯 · 发送 \(central.stats.sent)  接收 \(central.stats.received)  超时 \(central.stats.timeouts)  异常 \(central.stats.badFrames)")
-                .font(Theme.text(12))
-                .foregroundStyle(Theme.fg3)
-        }
-    }
+                if central.notes.isEmpty {
+                    Text("还没有记录")
+                        .font(Theme.text(12))
+                        .foregroundStyle(Theme.fg3)
+                }
 
-    /// 操作记录：只记连接、导入这些关键步骤，可以整份复制出来
-    private var notesSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                SectionTitle(title: "操作记录", trailing: "\(central.notes.count) 条")
-                Button(copied ? "已复制" : "复制") {
-                    UIPasteboard.general.string = lines(central.notes)
-                    copied = true
-                    Task {
-                        try? await Task.sleep(for: .seconds(2))
-                        copied = false
+                DisclosureSection("通讯记录") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        // 连着烘豆机时每一帧都在往里加，记录会不停往上跳；可以暂停下来慢慢看
+                        Button(frozenLog == nil ? "暂停刷新" : "继续刷新") {
+                            frozenLog = frozenLog == nil ? central.log : nil
+                        }
+                        .font(Theme.text(12, .medium))
+                        .foregroundStyle(Theme.fg)
+                        .buttonStyle(.plain)
+                        let events = frozenLog ?? central.log
+                        ForEach(events.prefix(40)) { event in
+                            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                                Text(Self.timeFormatter.string(from: event.time))
+                                    .foregroundStyle(Theme.fg3)
+                                Text(event.text)
+                                    .foregroundStyle(Theme.fg2)
+                            }
+                            .font(Theme.number(11))
+                        }
+                        if events.isEmpty {
+                            Text("还没有通讯记录")
+                                .font(Theme.text(12))
+                                .foregroundStyle(Theme.fg3)
+                        }
                     }
                 }
-                .font(Theme.text(12, .medium))
-                .foregroundStyle(Theme.fg)
-                .buttonStyle(.plain)
-                .disabled(central.notes.isEmpty)
-            }
-            Text("记录导入、连接这些关键步骤。遇到问题时点「复制」，把内容发出来。")
-                .font(Theme.text(11))
-                .foregroundStyle(Theme.fg3)
-            ForEach(central.notes.prefix(30)) { event in
-                Text(event.text)
-                    .font(Theme.text(12))
-                    .foregroundStyle(Theme.fg2)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            if central.notes.isEmpty {
-                Text("还没有记录")
+
+                if isReady {
+                    DisclosureSection("寄存器 R0–R29") {
+                        registerGrid
+                    }
+                }
+                Text("通讯 · 发送 \(central.stats.sent)  接收 \(central.stats.received)  超时 \(central.stats.timeouts)  异常 \(central.stats.badFrames)")
                     .font(Theme.text(12))
                     .foregroundStyle(Theme.fg3)
             }

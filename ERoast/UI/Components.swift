@@ -224,3 +224,38 @@ struct DisclosureSection<Content: View>: View {
         }
     }
 }
+
+/// 按内容宽度从左到右排列，放不下就换行
+struct WrapLayout: Layout {
+    var spacing: CGFloat = 8
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        arranged(in: proposal.width ?? 320, subviews: subviews).size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for (subview, position) in arranged(in: bounds.width, subviews: subviews).positions {
+            subview.place(at: CGPoint(x: bounds.minX + position.x, y: bounds.minY + position.y), anchor: .topLeading)
+        }
+    }
+
+    /// 算出每个子视图左上角的位置，以及整体的大小
+    private func arranged(in width: CGFloat, subviews: Subviews) -> (positions: [CGPoint], size: CGSize) {
+        var positions: [CGPoint] = []
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowHeight: CGFloat = 0
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x > 0, x + size.width > width {
+                x = 0
+                y += rowHeight + spacing
+                rowHeight = 0
+            }
+            positions.append(CGPoint(x: x, y: y))
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
+        }
+        return (positions, CGSize(width: width, height: y + rowHeight))
+    }
+}

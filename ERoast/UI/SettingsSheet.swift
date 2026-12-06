@@ -34,7 +34,7 @@ struct SettingsSheet: View {
                     }
 
                     group("连接") {
-                        SettingRow(title: "断开后自动重连", subtitle: "意外断开时最多重试 3 次") {
+                        SettingRow(title: "自动重连", subtitle: "启动时和意外断开时，自动连接上一次的烘豆机") {
                             Toggle("", isOn: $settings.autoReconnect)
                                 .labelsHidden()
                                 .tint(Theme.fg)
