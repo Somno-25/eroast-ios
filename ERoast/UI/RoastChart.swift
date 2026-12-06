@@ -235,10 +235,20 @@ struct RoastLanes: View {
         .chartXScale(domain: 0...xMax)
         .chartYScale(domain: domain)
         .chartXAxis(.hidden)
-        .chartYAxis(.hidden)
-        // 温度图右侧留给刻度文字的宽度
-        .padding(.trailing, 8)
-        .frame(height: 24)
+        // 右侧的数值刻度和横向网格线，与上面的温度图一致
+        .chartYAxis {
+            AxisMarks(position: .trailing, values: lane.range == nil ? [Double](arrayLiteral: domain.lowerBound, (domain.lowerBound + domain.upperBound) / 2, domain.upperBound) : [0, 50, 100]) { value in
+                AxisGridLine().foregroundStyle(Theme.line)
+                AxisValueLabel {
+                    if let number = value.as(Double.self) {
+                        Text(lane.digits == 0 ? "\(Int(number.rounded()))" : String(format: "%.1f", number))
+                            .font(Theme.text(9))
+                            .foregroundStyle(Theme.fg3)
+                    }
+                }
+            }
+        }
+        .frame(height: 30)
     }
 }
 
