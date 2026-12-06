@@ -56,6 +56,7 @@ struct RoastRecord: Codable, Equatable, Identifiable {
     var deviceName: String
     var beanName: String
     var weightInGrams: Double?
+    var weightOutGrams: Double?
     var note: String
     var samples: [RoastSample]
     var events: [RoastEvent]
@@ -67,6 +68,7 @@ struct RoastRecord: Codable, Equatable, Identifiable {
          deviceName: String,
          beanName: String = "",
          weightInGrams: Double? = nil,
+         weightOutGrams: Double? = nil,
          note: String = "",
          samples: [RoastSample] = [],
          events: [RoastEvent] = [],
@@ -76,6 +78,7 @@ struct RoastRecord: Codable, Equatable, Identifiable {
         self.deviceName = deviceName
         self.beanName = beanName
         self.weightInGrams = weightInGrams
+        self.weightOutGrams = weightOutGrams
         self.note = note
         self.samples = samples
         self.events = events
@@ -97,6 +100,13 @@ struct RoastRecord: Codable, Equatable, Identifiable {
 
     var dropTemperature: Double? {
         dropEvent?.beanTemp ?? samples.last?.beanTemp
+    }
+
+    /// 失重率（%）：(生豆重 − 熟豆重) / 生豆重 × 100
+    var weightLossPercent: Double? {
+        guard let weightIn = weightInGrams, let weightOut = weightOutGrams,
+              weightIn > 0, weightOut >= 0, weightOut <= weightIn else { return nil }
+        return (weightIn - weightOut) / weightIn * 100
     }
 
     /// 一爆到出豆（或记录结束）的时间

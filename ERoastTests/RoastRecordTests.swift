@@ -57,11 +57,23 @@ final class RoastRecordTests: XCTestCase {
         var record = record(seconds: 10)
         record.beanName = "测试"
         record.weightInGrams = 120
+        record.weightOutGrams = 102
         record.events = [RoastEvent(second: 5, beanTemp: 61, kind: .drying, note: "")]
         record.finished = false
 
         let data = try JSONEncoder().encode(record)
         let decoded = try JSONDecoder().decode(RoastRecord.self, from: data)
         XCTAssertEqual(decoded, record)
+    }
+
+    func testWeightLossPercentCalculation() {
+        var record = record(seconds: 10)
+        XCTAssertNil(record.weightLossPercent)
+        record.weightInGrams = 100
+        record.weightOutGrams = 85.5
+        XCTAssertEqual(record.weightLossPercent ?? 0, 14.5, accuracy: 0.0001)
+        // 熟豆重超过生豆重时不显示非法负失重
+        record.weightOutGrams = 110
+        XCTAssertNil(record.weightLossPercent)
     }
 }

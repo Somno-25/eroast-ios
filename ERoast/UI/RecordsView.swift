@@ -94,6 +94,9 @@ struct RecordsView: View {
                 if let percent = record.developmentPercent {
                     tag(String(format: "发展 %.0f%%", percent))
                 }
+                if let loss = record.weightLossPercent {
+                    tag(String(format: "失重 %.1f%%", loss))
+                }
                 tag(!record.finished ? "未结束" : "出豆 \(Format.temp(record.dropTemperature)) ℃")
             }
         }
@@ -121,6 +124,7 @@ struct RecordsView: View {
 /// 一锅的详情
 struct RoastDetailView: View {
     @EnvironmentObject var central: ERoastCentral
+    @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var roasts: RoastStore
     @EnvironmentObject var curves: CurveStore
     @Environment(\.dismiss) private var dismiss
@@ -132,6 +136,9 @@ struct RoastDetailView: View {
     @State private var confirmDelete = false
     @State private var curveMessage: String?
     @State private var saveTask: Task<Void, Never>?
+    @State private var syncMessage: String?
+    @State private var isSyncing = false
+    @State private var copiedForGemini = false
 
     var body: some View {
         Group {
@@ -193,6 +200,7 @@ struct RoastDetailView: View {
                 RoastLanes(samples: record.samples, xMax: RoastChart.xMax(samples: record.samples, curve: nil))
                 stats(record)
                 editSection(record)
+                aiSection(record)
                 exportSection
                 curveSection(record)
             }
@@ -237,7 +245,11 @@ struct RoastDetailView: View {
             }
             if let ror = record.averageRoR {
                 Hairline()
-                DataRow(label: "平均升温率", value: String(format: "%.1f ℃/min", ror))
+                DataRow(label: "末段升温率", value: String(format: "%.1f ℃/min", ror))
+            }
+            if let loss = record.weightLossPercent {
+                Hairline()
+                DataRow(label: "失重率", value: String(format: "%.1f %%", loss))
             }
             Hairline()
             DataRow(label: "设备", value: record.deviceName.isEmpty ? "--" : record.deviceName)
@@ -259,9 +271,18 @@ struct RoastDetailView: View {
                     .multilineTextAlignment(.trailing)
             }
             Hairline()
-            fieldRow("重量") {
+            fieldRow("生豆重量") {
                 HStack(spacing: 4) {
                     TextField("—", value: weightGrams, format: .number)
+                        .keyboardType(.decimalPad)
+                        .multilineTextAlignment(.trailing)
+                    Text("克").foregroundStyle(Theme.fg3)
+                }
+            }
+            Hairline()
+            fieldRow("熟豆重量") {
+                HStack(spacing: 4) {
+                    TextField("—", value: weightOutGrams, format: .number)
                         .keyboardType(.decimalPad)
                         .multilineTextAlignment(.trailing)
                     Text("克").foregroundStyle(Theme.fg3)
@@ -310,6 +331,13 @@ struct RoastDetailView: View {
         )
     }
 
+    private var weightOutGrams: Binding<Double?> {
+        Binding(
+            get: { record?.weightOutGrams },
+            set: { value in update { $0.weightOutGrams = value } }
+        )
+    }
+
     private var note: Binding<String> {
         Binding(
             get: { record?.note ?? "" },
@@ -320,6 +348,52 @@ struct RoastDetailView: View {
     private var title: String {
         if let name = record?.beanName, !name.isEmpty { return name }
         return "记录"
+    }
+
+    // MARK: - AI 分析与云端同步
+
+    private func aiSection(_ record: RoastRecord) -> some View {
+        let hasHub = !settings.hubURL.trimmingCharacters(in: .whitespaces).isEmpty
+        return VStack(alignment: .leading, spacing: 10) {
+            SectionTitle(title: "AI 复盘")
+            HStack(spacing: 10) {
+                CapsuleButton(copiedForGemini ? "已复制报告" : "复制给 Gemini", style: .secondary) {
+                    UIPasteboard.general.string = HubSync.markdownSummary(for: record)
+                    copiedForGemini = true
+                    Task {
+                        try? await Task.sleep(for: .seconds(2))
+                        copiedForGemini = false
+                    }
+                }
+                if hasHub {
+                    CapsuleButton(isSyncing ? "同步中…" : "同步到云端 Hub", style: .primary, enabled: !isSyncing) {
+                        isSyncing = true
+                        syncMessage = nil
+                        let url = settings.hubURL
+                        let token = settings.hubToken
+                        Task {
+                            do {
+                                try await HubSync.upload(record, baseURL: url, token: token)
+                                syncMessage = "已同步到云端 Hub，现在可以直接在 Gemini 里让它读取这锅分析。"
+                            } catch {
+                                syncMessage = "同步失败：\(error.localizedDescription)"
+                            }
+                            isSyncing = false
+                        }
+                    }
+                }
+            }
+            if let syncMessage {
+                Text(syncMessage)
+                    .font(Theme.text(12))
+                    .foregroundStyle(Theme.fg2)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if !hasHub {
+                Text("在「设置 → AI 数据联动」填好 Cloudflare Hub 地址后，可以直接同步给 Gemini 网页端 MCP。")
+                    .font(Theme.text(12))
+                    .foregroundStyle(Theme.fg3)
+            }
+        }
     }
 
     // MARK: - 导出

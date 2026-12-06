@@ -2,12 +2,15 @@ import Charts
 import SwiftUI
 
 /// 温度曲线：豆温实线，可以叠加目标曲线虚线、机器设定的目标温度虚线和事件标记。
+/// 按住曲线拖动可以查看任意一秒的豆温、目标温、火力和风力。
 struct RoastChart: View {
     var samples: [RoastSample]
     var showsTarget = true
     /// 叠加显示的目标曲线
     var curve: RoastCurve?
     var events: [RoastEvent] = []
+
+    @State private var selectedSecond: Double?
 
     /// 图上的一条线
     private struct Series: Identifiable {
@@ -59,6 +62,12 @@ struct RoastChart: View {
         return max(220, ((top + 10) / 10).rounded(.down) * 10)
     }
 
+    private var selectedSample: RoastSample? {
+        guard let selectedSecond, !samples.isEmpty else { return nil }
+        let target = Int(selectedSecond.rounded())
+        return samples.min(by: { abs($0.second - target) < abs($1.second - target) })
+    }
+
     var body: some View {
         Chart {
             ForEach(series) { series in
@@ -76,7 +85,18 @@ struct RoastChart: View {
                             .foregroundStyle(Theme.fg2)
                     }
             }
+
+            // 手指按住拖动查点：竖线 + 豆温圆点
+            if let sample = selectedSample {
+                RuleMark(x: .value("选中", Double(sample.second)))
+                    .foregroundStyle(Theme.fg2.opacity(0.45))
+                    .lineStyle(StrokeStyle(lineWidth: 1))
+                PointMark(x: .value("选中", Double(sample.second)), y: .value("温度", sample.beanTemp))
+                    .foregroundStyle(Theme.accent)
+                    .symbolSize(36)
+            }
         }
+        .chartXSelection(value: $selectedSecond)
         .chartForegroundStyleScale([
             "豆温": Theme.accent,
             "目标曲线": Theme.fg3.opacity(0.7),
@@ -115,6 +135,34 @@ struct RoastChart: View {
         .frame(height: 156)
         // 事件名画在图的上方，这里留出位置
         .padding(.top, 18)
+        .overlay(alignment: .topLeading) {
+            if let sample = selectedSample {
+                scrubBadge(sample)
+            }
+        }
+    }
+
+    private func scrubBadge(_ sample: RoastSample) -> some View {
+        var parts = [
+            Format.clock(sample.second),
+            "\(Format.temp(sample.beanTemp)) ℃",
+        ]
+        if let target = curve?.target(at: sample.second) ?? sample.targetTemp {
+            parts.append("目标 \(Format.temp(target))")
+        }
+        if let fire = sample.firePower {
+            parts.append("火 \(Int(fire.rounded()))%")
+        }
+        if let wind = sample.windPower {
+            parts.append("风 \(Int(wind.rounded()))%")
+        }
+        return Text(parts.joined(separator: " · "))
+            .font(Theme.number(11, .medium))
+            .foregroundStyle(Theme.fg)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(Capsule().fill(Theme.panel).overlay(Capsule().stroke(Theme.line2, lineWidth: 0.5)))
+            .offset(y: -2)
     }
 
     private func line(_ series: Series) -> some ChartContent {

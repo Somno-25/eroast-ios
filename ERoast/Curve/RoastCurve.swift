@@ -190,7 +190,7 @@ enum AlogWriter {
             "title": record.beanName.isEmpty ? "烘豆记录 \(Format.isoDate(record.startedAt))" : record.beanName,
             "beans": record.beanName,
             "roastertype": record.deviceName.isEmpty ? "E-Meter" : record.deviceName,
-            "weight": [record.weightInGrams ?? 0, 0, "g"],
+            "weight": [record.weightInGrams ?? 0, record.weightOutGrams ?? 0, "g"],
             "roastdate": Format.artisanDate(record.startedAt),
             "roastisodate": Format.isoDate(record.startedAt),
             "roasttime": Format.clockOfDay(record.startedAt),
@@ -237,8 +237,8 @@ enum AlogWriter {
             "DROP_BT": record.dropTemperature ?? 0,
             "totaltime": record.durationSeconds,
             "weightin": record.weightInGrams ?? 0,
-            "weightout": 0,
-            "weight_loss": 0,
+            "weightout": record.weightOutGrams ?? 0,
+            "weight_loss": record.weightLossPercent.map { ($0 * 10).rounded() / 10 } ?? 0,
         ]
         for (key, kind) in [("DRY", RoastEventKind.drying), ("FCs", .firstCrack), ("FCe", .firstCrackEnd), ("SCs", .secondCrack)] {
             if let event = record.event(kind) {

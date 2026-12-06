@@ -17,6 +17,9 @@ final class AppSettings: ObservableObject {
         static let autoDropEnabled = "autoDropEnabled"
         static let autoDropSeconds = "autoDropSeconds"
         static let autoDropTemp = "autoDropTemp"
+        static let hubURL = "hubURL"
+        static let hubToken = "hubToken"
+        static let hubAutoSync = "hubAutoSync"
     }
 
     /** 上次保存时填的豆名，保存下一锅时先填上 */
@@ -65,6 +68,17 @@ final class AppSettings: ObservableObject {
         didSet { defaults.set(autoDropTemp, forKey: Key.autoDropTemp) }
     }
 
+    /** Cloudflare Coffee Hub 同步配置（供 Gemini MCP 联合分析） */
+    @Published var hubURL: String {
+        didSet { defaults.set(hubURL, forKey: Key.hubURL) }
+    }
+    @Published var hubToken: String {
+        didSet { defaults.set(hubToken, forKey: Key.hubToken) }
+    }
+    @Published var hubAutoSync: Bool {
+        didSet { defaults.set(hubAutoSync, forKey: Key.hubAutoSync) }
+    }
+
     var autoWindConfig: RoastAutomation.AutoWindConfig {
         RoastAutomation.AutoWindConfig(
             enabled: autoWindEnabled,
@@ -96,5 +110,8 @@ final class AppSettings: ObservableObject {
         autoDropEnabled = defaults.object(forKey: Key.autoDropEnabled) as? Bool ?? false
         autoDropSeconds = defaults.object(forKey: Key.autoDropSeconds) as? Int ?? 0
         autoDropTemp = defaults.object(forKey: Key.autoDropTemp) as? Double ?? 210
+        hubURL = defaults.string(forKey: Key.hubURL) ?? ""
+        hubToken = defaults.string(forKey: Key.hubToken) ?? ""
+        hubAutoSync = defaults.object(forKey: Key.hubAutoSync) as? Bool ?? true
     }
 }

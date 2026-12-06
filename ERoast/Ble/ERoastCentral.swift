@@ -535,7 +535,21 @@ final class ERoastCentral: NSObject, ObservableObject {
     /// 烘豆途中按「没有结束」存，标了出豆或计时清零时改成「已结束」。
     private func saveProgress(finished: Bool) {
         guard isRecording, recordingConfirmed else { return }
-        roasts.upsert(makeRecord(finished: finished))
+        let record = makeRecord(finished: finished)
+        roasts.upsert(record)
+        // 一锅结束时，如果配置了 Cloudflare Hub 且开启自动同步，则在后台上传一份
+        if finished, settings.hubAutoSync, !settings.hubURL.trimmingCharacters(in: .whitespaces).isEmpty {
+            let baseURL = settings.hubURL
+            let token = settings.hubToken
+            Task { @MainActor [weak self] in
+                do {
+                    try await HubSync.upload(record, baseURL: baseURL, token: token)
+                    self?.appendLog("已自动同步本锅记录到云端 Hub")
+                } catch {
+                    self?.appendLog("自动同步云端 Hub 失败：\(error.localizedDescription)")
+                }
+            }
+        }
     }
 
     /// 切到后台或连接断开时先存一份，免得进程被结束后数据丢失

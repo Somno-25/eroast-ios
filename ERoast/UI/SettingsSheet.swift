@@ -10,6 +10,8 @@ struct SettingsSheet: View {
 
     @State private var machineParams = MachineParams(from: nil)
     @State private var paramsLoaded = false
+    @State private var hubTestMessage: String?
+    @State private var hubTesting = false
 
     private var isReady: Bool {
         if case .ready = central.link { return true }
@@ -38,6 +40,7 @@ struct SettingsSheet: View {
                     autoWindSection
                     autoDropSection
                     machineParamsSection
+                    hubSection
 
                     group("控制") {
                         Text("启动、停止、投豆、排豆和火力、风力的调节都是直接发给烘豆机的指令，每一条都会记进「设备」面板的操作记录。蓝牙断开后机器可能仍在加热，请在机器面板上确认。")
@@ -184,6 +187,69 @@ struct SettingsSheet: View {
                     }
                 }
                 .padding(.top, 12)
+            }
+        }
+    }
+
+    // MARK: - AI 数据联动（Cloudflare Hub）
+
+    private var hubSection: some View {
+        DisclosureSection("AI 数据联动（Cloudflare Hub）") {
+            VStack(alignment: .leading, spacing: 10) {
+                Caption(text: "把烘豆记录同步到你部署在 Cloudflare Workers 的 Coffee Hub，Gemini 网页端/App 通过 MCP 即可直接读取分析。")
+                HStack {
+                    Text("Hub 地址")
+                        .font(Theme.text(13))
+                        .foregroundStyle(Theme.fg2)
+                    TextField("https://coffee-hub.xxx.workers.dev", text: $settings.hubURL)
+                        .keyboardType(.URL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .multilineTextAlignment(.trailing)
+                        .font(Theme.text(13))
+                        .foregroundStyle(Theme.fg)
+                }
+                .padding(.vertical, 6)
+                Hairline()
+                HStack {
+                    Text("访问口令")
+                        .font(Theme.text(13))
+                        .foregroundStyle(Theme.fg2)
+                    SecureField("HUB_TOKEN（可选）", text: $settings.hubToken)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .multilineTextAlignment(.trailing)
+                        .font(Theme.text(13))
+                        .foregroundStyle(Theme.fg)
+                }
+                .padding(.vertical, 6)
+                Hairline()
+                SettingRow(title: "烘完自动同步", subtitle: "标记出豆或计时清零时自动上传") {
+                    Toggle("", isOn: $settings.hubAutoSync)
+                        .labelsHidden()
+                        .tint(Theme.fg)
+                }
+                CapsuleButton(hubTesting ? "正在测试…" : "测试连接", enabled: !hubTesting && !settings.hubURL.trimmingCharacters(in: .whitespaces).isEmpty) {
+                    hubTesting = true
+                    hubTestMessage = nil
+                    let url = settings.hubURL
+                    let token = settings.hubToken
+                    Task {
+                        do {
+                            try await HubSync.testConnection(baseURL: url, token: token)
+                            hubTestMessage = "连接成功，可以同步记录到云端 Hub。"
+                        } catch {
+                            hubTestMessage = error.localizedDescription
+                        }
+                        hubTesting = false
+                    }
+                }
+                if let hubTestMessage {
+                    Text(hubTestMessage)
+                        .font(Theme.text(12))
+                        .foregroundStyle(Theme.fg2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
     }
