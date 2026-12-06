@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// 设备卡片：从顶栏下面弹出。连接状态、附近的设备、断开；用来排查问题的记录默认收起。
-struct DeviceCard: View {
+/// 设备底部面板：连接状态、附近的设备、断开；用来排查问题的记录默认收起。
+struct DeviceSheet: View {
     @EnvironmentObject var central: ERoastCentral
     @Binding var isPresented: Bool
 
@@ -21,35 +21,23 @@ struct DeviceCard: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                HStack {
-                    Text("设备")
-                        .font(Theme.text(16, .semibold))
-                        .foregroundStyle(Theme.fg)
-                    Spacer()
-                    Button("完成") { isPresented = false }
-                        .font(Theme.text(14, .medium))
-                        .foregroundStyle(Theme.fg2)
-                        .buttonStyle(.plain)
+        VStack(spacing: 0) {
+            SheetHeader(title: "设备") { isPresented = false }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 22) {
+                    statusSection
+                    if !isReady && !isConnecting {
+                        Hairline()
+                        deviceList
+                    }
+                    Hairline()
+                    diagnostics
                 }
-                statusSection
-                if !isReady && !isConnecting {
-                    deviceList
-                }
-                diagnostics
+                .padding(.horizontal, 24)
+                .padding(.bottom, 32)
             }
-            .padding(20)
         }
-        // 高度跟着内容走，内容多到超过 460 点时才在卡片里滚动
-        .fixedSize(horizontal: false, vertical: true)
-        .frame(maxHeight: 460)
-        .background(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .fill(Theme.panel)
-                .shadow(color: .black.opacity(0.18), radius: 24, y: 8)
-        )
-        // 打开卡片时还没连上，就先找一次烘豆机
+        // 打开面板时还没连上，就先找一次烘豆机
         .onAppear {
             if !isReady, !isConnecting, !central.isScanning { central.scan() }
         }

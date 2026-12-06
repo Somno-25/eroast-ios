@@ -118,7 +118,7 @@ struct RoastRecord: Codable, Equatable, Identifiable {
         guard let first = samples.first, let last = samples.last,
               last.second > first.second, last.second - first.second >= 30 else { return nil }
         let window = samples.filter { $0.second >= last.second - 30 }
-        guard let oldest = window.first else { return nil }
-        return abs(last.beanTemp - oldest.beanTemp) / (Double(last.second - oldest.second) / 60)
+        guard let oldest = window.first, last.second > oldest.second else { return nil }
+        return (last.beanTemp - oldest.beanTemp) / (Double(last.second - oldest.second) / 60)
     }
 }

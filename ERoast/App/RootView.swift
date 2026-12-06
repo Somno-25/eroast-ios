@@ -24,44 +24,36 @@ struct RootView: View {
     }
 
     var body: some View {
-        // 设备信息不多，做成从顶栏下面弹出的卡片，不占满整页
-        ZStack(alignment: .top) {
-            VStack(spacing: 0) {
-                header
-                switch tab {
-                case .roast:
-                    RoastView(showDevices: $showDevices, showCurves: $showCurves)
-                case .records:
-                    RecordsView()
-                }
-            }
-            .background(Theme.bg.ignoresSafeArea())
-            if showDevices {
-                // 点卡片外面收起
-                Color.black.opacity(0.25)
-                    .ignoresSafeArea()
-                    .contentShape(Rectangle())
-                    .onTapGesture { showDevices = false }
-                    .zIndex(1)
-                DeviceCard(isPresented: $showDevices)
-                    .padding(.horizontal, 20)
-                    .padding(.top, 4)
-                    .zIndex(2)
-                    .transition(.move(edge: .top).combined(with: .opacity))
+        VStack(spacing: 0) {
+            header
+            switch tab {
+            case .roast:
+                RoastView(showDevices: $showDevices, showCurves: $showCurves)
+            case .records:
+                RecordsView()
             }
         }
-        .animation(.easeOut(duration: 0.2), value: showDevices)
+        .background(Theme.bg.ignoresSafeArea())
         .tint(Theme.fg)
-        // 设置和目标曲线内容多，仍然用系统自带的 sheet
+        // 设备、设置和目标曲线统一使用系统底部抽屉（24pt 圆角、无阴影）
+        .sheet(isPresented: $showDevices) {
+            DeviceSheet(isPresented: $showDevices)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                .presentationCornerRadius(24)
+                .presentationBackground(Theme.panel)
+        }
         .sheet(isPresented: $showSettings) {
             SettingsSheet(isPresented: $showSettings) {
                 showDevices = true
             }
+            .presentationDragIndicator(.visible)
             .presentationCornerRadius(24)
             .presentationBackground(Theme.panel)
         }
         .sheet(isPresented: $showCurves) {
             CurveSheet(isPresented: $showCurves)
+                .presentationDragIndicator(.visible)
                 .presentationCornerRadius(24)
                 .presentationBackground(Theme.panel)
         }

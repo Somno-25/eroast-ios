@@ -92,8 +92,9 @@ struct RoastChart: View {
                 AxisValueLabel {
                     if let second = value.as(Int.self) {
                         Text(Format.clock(second))
-                            .font(Theme.text(10))
+                            .font(Theme.number(10))
                             .foregroundStyle(Theme.fg3)
+                            .fixedSize()
                     }
                 }
             }
@@ -104,15 +105,16 @@ struct RoastChart: View {
                 AxisValueLabel {
                     if let temp = value.as(Double.self) {
                         Text("\(Int(temp.rounded()))")
-                            .font(Theme.text(10))
+                            .font(Theme.number(10))
                             .foregroundStyle(Theme.fg3)
+                            .frame(width: 28, alignment: .trailing)
                     }
                 }
             }
         }
-        .frame(height: 172)
+        .frame(height: 156)
         // 事件名画在图的上方，这里留出位置
-        .padding(.top, 22)
+        .padding(.top, 18)
     }
 
     private func line(_ series: Series) -> some ChartContent {
@@ -160,13 +162,9 @@ struct RoastLanes: View {
     }
 
     private var lanes: [Lane] {
-        let bySecond = Dictionary(samples.map { ($0.second, $0.beanTemp) }, uniquingKeysWith: { first, _ in first })
-        // 升温率：30 秒窗口，与 RoRTracker 的算法一致
-        var ror: [Lane.Point] = []
-        for sample in samples {
-            guard let before = bySecond[sample.second - RoRTracker.window] else { continue }
-            ror.append(Lane.Point(second: Double(sample.second),
-                                  value: abs(sample.beanTemp - before) / RoRTracker.divisor))
+        // 升温率：与 RoRTracker 共用同一时间窗算法，容忍蓝牙跳秒并保留正负号
+        let ror = RoRTracker.series(from: samples).map {
+            Lane.Point(second: Double($0.second), value: $0.ror)
         }
         func power(_ keyPath: KeyPath<RoastSample, Double?>) -> [Lane.Point] {
             samples.compactMap { sample in
@@ -181,17 +179,17 @@ struct RoastLanes: View {
     }
 
     var body: some View {
-            VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 8) {
             // 名称和当前值放在小图上面的一行，用颜色对应下面的线；
             // 不放成图旁边的单独一栏，小图才和温度图一样宽，横轴对得齐
-            HStack(spacing: 16) {
+            HStack(spacing: 14) {
                 ForEach(lanes) { lane in
                     label(lane)
                 }
             }
             ForEach(lanes) { lane in
-            laneRow(lane)
-        }
+                laneRow(lane)
+            }
         }
     }
 
@@ -213,20 +211,19 @@ struct RoastLanes: View {
     }
 
     private func laneRow(_ lane: Lane) -> some View {
-        // 没有固定范围时按数据自动。上下都多留一些空隙，让刻度画在图的内部，
-        // 相邻两条小图的刻度文字才不会叠在一起
+        // 每条小图只画 2 条刻度（上下边界），并留足上下内边距，彻底避免相邻小图刻度重叠
         let values = lane.points.map(\.value)
         let low = values.min() ?? 0
         let high = values.max() ?? 0
-        let margin = max((high - low) * 0.45, 1.5)
+        let margin = max((high - low) * 0.35, 1.5)
         let domain: ClosedRange<Double> = lane.range ?? (low - margin)...(high + margin)
         let ticks: [Double]
         if lane.range != nil {
-            ticks = [0, 50, 100]
+            ticks = [0, 100]
         } else if abs(high - low) < 0.05 {
             ticks = [low]
         } else {
-            ticks = [low, (low + high) / 2, high]
+            ticks = [low, high]
         }
         return Chart {
             ForEach(lane.points) { point in
@@ -244,22 +241,21 @@ struct RoastLanes: View {
         .chartXScale(domain: 0...xMax)
         .chartYScale(domain: domain)
         .chartXAxis(.hidden)
-        // 右侧的数值刻度和横向网格线，与上面的温度图一致
+        // 右侧的数值刻度和横向网格线，固定宽度与上方温度图对齐
         .chartYAxis {
             AxisMarks(position: .trailing, values: ticks) { value in
                 AxisGridLine().foregroundStyle(Theme.line)
                 AxisValueLabel {
                     if let number = value.as(Double.self) {
                         Text(lane.digits == 0 ? "\(Int(number.rounded()))" : String(format: "%.1f", number))
-                            .font(Theme.text(9))
+                            .font(Theme.number(9))
                             .foregroundStyle(Theme.fg3)
+                            .frame(width: 28, alignment: .trailing)
                     }
                 }
             }
         }
-        // 两条小图之间留一点空隙，刻度文字不互相挤
-        .padding(.bottom, 5)
-        .frame(height: 40)
+        .frame(height: 36)
     }
 }
 

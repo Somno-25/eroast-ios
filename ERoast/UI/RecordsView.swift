@@ -51,25 +51,6 @@ struct RecordsView: View {
 
     private var list: some View {
         List {
-            if isFollowing {
-                Section {
-                    HStack(spacing: 10) {
-                        Image(systemName: "waveform.path")
-                            .foregroundStyle(Theme.fg)
-                        Text("正在跟随「\(central.selectedCurve?.name ?? "")」")
-                            .font(Theme.text(13))
-                            .foregroundStyle(Theme.fg)
-                        Spacer()
-                        Button("停止") {
-                            central.stopFollowing()
-                        }
-                        .font(Theme.text(13, .medium))
-                        .foregroundStyle(Theme.red)
-                    }
-                    .padding(.vertical, 6)
-                }
-                .listRowBackground(Theme.fill.opacity(0.6))
-            }
             ForEach(roasts.roasts) { record in
                 NavigationLink(value: record.id) {
                     row(record)

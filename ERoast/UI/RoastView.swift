@@ -93,13 +93,9 @@ struct RoastView: View {
     @ViewBuilder
     private var followBanner: some View {
         switch central.followState {
-        case .idle:
+        case .idle, .active:
+            // 正在跟随时不再额外占一行横幅；状态直接体现在下方 PID 标签和目标曲线行里
             EmptyView()
-        case .active:
-            // 停止跟随在目标曲线那一行的右边
-            banner("正在跟随「\(central.selectedCurve?.name ?? "")」", symbol: "waveform.path") {
-                EmptyView()
-            }
         case .finished:
             banner("曲线已走完，已关闭 PID", symbol: "checkmark.circle") {
                 CapsuleButton("知道了") {
@@ -173,21 +169,18 @@ struct RoastView: View {
     }
 
     private var legend: some View {
-        HStack(spacing: 18) {
+        HStack(spacing: 12) {
             HStack(spacing: 6) {
                 Circle().fill(Theme.accent).frame(width: 6, height: 6)
                 Text("豆温").font(Theme.text(11)).foregroundStyle(Theme.fg3)
             }
             dashedLegend(central.selectedCurve == nil ? "目标" : "目标曲线")
-            Spacer()
+            Spacer(minLength: 4)
             if isReady {
-                // 升温率、火力、风力的当前值在小图上面一行；这里放目标和 PID
                 Text("目标 \(Format.temp(telemetry?.targetTemp)) ℃")
-                    .font(Theme.text(11))
+                    .font(Theme.number(11))
                     .foregroundStyle(Theme.fg2)
-                Text(telemetry?.pidEnabled == true ? "PID 开" : "PID 关")
-                    .font(Theme.text(11))
-                    .foregroundStyle(telemetry?.pidEnabled == true ? Theme.fg : Theme.fg3)
+                pidBadge
                 if freshness != "" {
                     Text(freshness)
                         .font(Theme.text(11))
@@ -197,12 +190,37 @@ struct RoastView: View {
         }
     }
 
+    /// PID 状态胶囊：曲线跟随时点一下即可关闭 PID、切回手动控制，不再单独摆红色「停止跟随」按钮
+    @ViewBuilder
+    private var pidBadge: some View {
+        let isOn = telemetry?.pidEnabled == true || central.followState == .active
+        if central.followState == .active {
+            Button {
+                central.stopFollowing()
+            } label: {
+                Text("PID 开")
+                    .font(Theme.text(11, .medium))
+                    .foregroundStyle(Theme.bg)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(Theme.fg))
+            }
+            .buttonStyle(PressFeedback())
+        } else {
+            Text(isOn ? "PID 开" : "PID 关")
+                .font(Theme.text(11))
+                .foregroundStyle(isOn ? Theme.fg : Theme.fg3)
+        }
+    }
+
     private func dashedLegend(_ label: String) -> some View {
         HStack(spacing: 6) {
-            Rectangle()
-                .strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
-                .foregroundStyle(Theme.fg3)
-                .frame(width: 14, height: 0.5)
+            Path { path in
+                path.move(to: CGPoint(x: 0, y: 1))
+                path.addLine(to: CGPoint(x: 14, y: 1))
+            }
+            .stroke(Theme.fg3, style: StrokeStyle(lineWidth: 1.2, dash: [3, 2]))
+            .frame(width: 14, height: 2)
             Text(label).font(Theme.text(11)).foregroundStyle(Theme.fg3)
         }
     }
@@ -214,42 +232,35 @@ struct RoastView: View {
         return "数据 \(Int(age)) 秒前"
     }
 
-    /// 选中的目标曲线，点一下进入曲线面板（导入、选择）。正在跟随时，右边可以停止跟随。
+    /// 选中的目标曲线，点一下进入曲线面板（导入、选择）。
     private var curveRow: some View {
-        HStack(spacing: 10) {
-            Button {
-                showCurves = true
-            } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: "point.tapped.down.curvepath")
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(Theme.fg2)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("目标曲线")
-                            .font(Theme.text(11))
-                            .foregroundStyle(Theme.fg3)
-                        Text(central.selectedCurve.map { "\($0.name) · \($0.durationSeconds / 60) 分 \($0.durationSeconds % 60) 秒" } ?? "导入 Artisan 曲线，或用一锅的记录生成")
-                            .font(Theme.text(13, .medium))
-                            .foregroundStyle(Theme.fg)
-                            .lineLimit(1)
-                    }
-                    Spacer()
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(Theme.fg3)
+        Button {
+            showCurves = true
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "point.tapped.down.curvepath")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(Theme.fg2)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(central.followState == .active ? "目标曲线 · 跟随中" : "目标曲线")
+                        .font(Theme.text(11))
+                        .foregroundStyle(central.followState == .active ? Theme.accent : Theme.fg3)
+                    Text(central.selectedCurve.map { "\($0.name) · \($0.durationSeconds / 60) 分 \($0.durationSeconds % 60) 秒" } ?? "导入 Artisan 曲线，或用一锅的记录生成")
+                        .font(Theme.text(13, .medium))
+                        .foregroundStyle(Theme.fg)
+                        .lineLimit(1)
                 }
-                .padding(14)
-                .background(RoundedRectangle(cornerRadius: Theme.corner, style: .continuous).fill(Theme.fill.opacity(0.5)))
-                .contentShape(Rectangle())
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Theme.fg3)
             }
-            .buttonStyle(PressFeedback())
-            if central.followState == .active {
-                CapsuleButton("停止跟随", style: .danger) {
-                    central.stopFollowing()
-                }
-                .frame(width: 92)
-            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
+            .background(RoundedRectangle(cornerRadius: Theme.corner, style: .continuous).fill(Theme.fill.opacity(0.5)))
+            .contentShape(Rectangle())
         }
+        .buttonStyle(PressFeedback())
     }
 
     // MARK: - 控制
@@ -257,8 +268,8 @@ struct RoastView: View {
     /// 固定在底部：启动烘焙、投豆、停止，以及火力、风力的加减。指令的顺序与官方 app 一致。
     private var controlBar: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                CapsuleButton("启动烘焙", tint: sending("启动烘焙") ? Theme.accent : nil) {
+            HStack(spacing: 6) {
+                CapsuleButton("启动", tint: sending("启动烘焙") ? Theme.accent : nil) {
                     central.startRoasting()
                 }
                 CapsuleButton("投豆", style: .primary, tint: sending("投豆") ? Theme.accent : nil) {
