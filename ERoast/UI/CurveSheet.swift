@@ -43,6 +43,14 @@ struct CurveSheet: View {
         .fileImporter(isPresented: $showImporter,
                       allowedContentTypes: [UTType(importedAs: "com.somno25.alog"), .plainText, .json, .data, .item],
                       allowsMultipleSelection: false) { result in
+            // 记下选择器返回了什么，方便排查（在「设备」面板的通讯记录里）
+            switch result {
+            case .success(let urls):
+                central.note("文件选择器返回 \(urls.count) 个文件：\(urls.map(\.lastPathComponent).joined(separator: "、"))")
+            case .failure(let error):
+                // 用户点「取消」也会走到这里
+                central.note("文件选择器没有返回文件：\(error.localizedDescription)")
+            }
             importCurve(result)
         }
         .confirmationDialog("开始跟随这条曲线？", isPresented: $confirmFollow, titleVisibility: .visible) {

@@ -493,10 +493,12 @@ final class ERoastCentral: NSObject, ObservableObject {
     /// 文件选择器和「文件」里的共享菜单（打开方式 → 烘豆）都走这里。
     @discardableResult
     func importCurve(at url: URL) -> String? {
+        note("收到文件 \(url.lastPathComponent)（\(url.path)）")
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         do {
             let data = try Data(contentsOf: url)
+            note("读到 \(data.count) 字节")
             let curve = try curves.importAlog(data: data, suggestedName: url.lastPathComponent)
             if followState == .active {
                 stopFollowing()
@@ -505,10 +507,17 @@ final class ERoastCentral: NSObject, ObservableObject {
             appendLog("导入曲线「\(curve.name)」")
             return nil
         } catch let error as AlogReader.ReaderError {
+            note("导入失败：\(error.message)")
             return error.message
         } catch {
+            note("导入失败：\(error.localizedDescription)")
             return error.localizedDescription
         }
+    }
+
+    /// 往通讯记录里写一条
+    func note(_ text: String) {
+        appendLog(text)
     }
 
     /// 收起「已停止」的提示

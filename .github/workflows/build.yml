@@ -112,39 +112,55 @@ jobs:
         # 系统的文件选择器是另一个进程，自动化操作偶尔会点不到；失败时只告警，不挡住发布
         continue-on-error: true
         run: |
-          DEVICE=$(xcrun simctl list devices available | grep -m1 "iPhone " | sed -E 's/.*\(([0-9A-Fa-f-]{36})\).*/\1/')
-          [ -n "$DEVICE" ] || { echo "找不到可用的 iPhone 模拟器"; exit 1; }
-          xcrun simctl bootstatus "$DEVICE" -b
-          # 先打开一次「文件」，让它建好「我的 iPhone」的目录，再把测试文件放进去
-          xcrun simctl launch "$DEVICE" com.apple.DocumentsApp >/dev/null 2>&1 || true
-          sleep 6
-          STORAGE=$(find "$HOME/Library/Developer/CoreSimulator/Devices/$DEVICE/data/Containers/Shared/AppGroup" -type d -name "File Provider Storage" 2>/dev/null | head -1)
-          if [ -z "$STORAGE" ]; then
-            echo "找不到模拟器「文件」的存储目录"
-            ls "$HOME/Library/Developer/CoreSimulator/Devices/$DEVICE/data/Containers/Shared/AppGroup" || true
-            exit 1
-          fi
-          cp ERoastUITests/fixtures/uitest.alog "$STORAGE/"
-          ls -la "$STORAGE"
-          xcrun simctl terminate "$DEVICE" com.apple.DocumentsApp >/dev/null 2>&1 || true
-
-          LOG="$RUNNER_TEMP/xcodebuild-uitest.log"
-          # 失败时不能让脚本直接退出，否则看不到日志
+          echo "可用的系统版本："
+          xcrun simctl list runtimes available | grep -i ios || true
+          # 指定大版本的 iPhone 模拟器（没有就返回空）
+          pick() {
+            xcrun simctl list devices available -j | python3 -c "
+import json, sys
+devices = json.load(sys.stdin)['devices']
+wanted = 'iOS-' + sys.argv[1]
+found = [d for key, items in devices.items() if wanted in key for d in items if d['name'].startswith('iPhone') and d.get('isAvailable')]
+print(found[0]['udid'] if found else '')
+" "$1"
+          }
+          # 在每个可用的 iOS 大版本上各跑一遍，看不同系统上文件选择器的表现是否一样
           STATUS=0
-          xcodebuild test \
-            -project ERoast.xcodeproj \
-            -scheme ERoast \
-            -only-testing:ERoastUITests \
-            -destination "platform=iOS Simulator,id=$DEVICE" \
-            -derivedDataPath build-sim \
-            CODE_SIGNING_ALLOWED=NO \
-            > "$LOG" 2>&1 || STATUS=$?
-          # 把文件选择器里看到的元素和断言结果打印出来
-          grep -e 'PICKER TREE' -e 'label:' -e 'TAP ' -e 'FILE ' -e 'XCTAssert' -e ' error: ' -e 'Executed' -e 'STATE ' -e 'TEXT ' -e 'RETRY' "$LOG" | sed -E 's/^[0-9-]+T[0-9:.]+Z //' | cut -c1-240 | head -n 220
-          if [ "$STATUS" -ne 0 ]; then
-            echo "---- 操作测试日志的末尾 ----"
-            tail -n 80 "$LOG"
-          fi
+          for MAJOR in 17 18 26; do
+            DEVICE=$(pick "$MAJOR")
+            if [ -z "$DEVICE" ]; then echo "== iOS $MAJOR：没有可用的模拟器，跳过"; continue; fi
+            echo "== iOS $MAJOR（$DEVICE）"
+            xcrun simctl bootstatus "$DEVICE" -b
+            # 先打开一次「文件」，让它建好「我的 iPhone」的目录，再把测试文件放进去
+            xcrun simctl launch "$DEVICE" com.apple.DocumentsApp >/dev/null 2>&1 || true
+            sleep 6
+            STORAGE=$(find "$HOME/Library/Developer/CoreSimulator/Devices/$DEVICE/data/Containers/Shared/AppGroup" -type d -name "File Provider Storage" 2>/dev/null | head -1)
+            if [ -z "$STORAGE" ]; then
+              echo "找不到模拟器「文件」的存储目录"
+              STATUS=1
+              continue
+            fi
+            cp ERoastUITests/fixtures/uitest.alog "$STORAGE/"
+            xcrun simctl terminate "$DEVICE" com.apple.DocumentsApp >/dev/null 2>&1 || true
+
+            LOG="$RUNNER_TEMP/xcodebuild-uitest-$MAJOR.log"
+            # 失败时不能让脚本直接退出，否则看不到日志
+            RESULT=0
+            xcodebuild test \
+              -project ERoast.xcodeproj \
+              -scheme ERoast \
+              -only-testing:ERoastUITests \
+              -destination "platform=iOS Simulator,id=$DEVICE" \
+              -derivedDataPath build-sim \
+              CODE_SIGNING_ALLOWED=NO \
+              > "$LOG" 2>&1 || RESULT=$?
+            grep -e 'TAP ' -e 'FILE ' -e 'XCTAssert' -e ' error: ' -e 'STATE ' -e 'RETRY' "$LOG" | sed -E 's/^[0-9-]+T[0-9:.]+Z //' | cut -c1-240 | head -n 40
+            if [ "$RESULT" -ne 0 ]; then
+              echo "---- iOS $MAJOR 操作测试日志的末尾 ----"
+              tail -n 40 "$LOG"
+              STATUS=1
+            fi
+          done
           exit $STATUS
 
       - name: 上传截图
