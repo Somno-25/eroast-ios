@@ -110,7 +110,7 @@ struct RoastChart: View {
                 }
             }
         }
-        .frame(height: 220)
+        .frame(height: 190)
         // 事件名画在图的上方，这里留出位置
         .padding(.top, 22)
     }

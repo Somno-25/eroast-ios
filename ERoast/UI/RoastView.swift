@@ -34,7 +34,7 @@ struct RoastView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
+            VStack(alignment: .leading, spacing: 16) {
                 readouts
                 if hasChart {
                     followBanner
@@ -62,7 +62,7 @@ struct RoastView: View {
         return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(Format.temp(telemetry?.beanTemp))
-                    .font(Theme.number(68, .light))
+                    .font(Theme.number(60, .light))
                     .foregroundStyle(Theme.fg)
                 Text("℃")
                     .font(Theme.text(20))
@@ -356,9 +356,6 @@ struct RoastView: View {
 
     private var recordingBar: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("事件 · 自动记录")
-                .font(Theme.text(12, .medium))
-                .foregroundStyle(Theme.fg3)
             // 按钮按内容宽度排，放不下就换行
             WrapLayout(spacing: 8) {
                 ForEach(Self.quickEvents) { kind in
