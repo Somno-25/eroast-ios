@@ -141,7 +141,7 @@ struct RoastLanes: View {
     var xMax: Int
 
     private struct Lane: Identifiable {
-        struct Point {
+        struct Point: Identifiable {
             let second: Double
             let value: Double
             var id: Double { second }
