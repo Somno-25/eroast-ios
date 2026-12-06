@@ -117,11 +117,9 @@ struct RoastView: View {
         case .idle:
             EmptyView()
         case .active:
+            // 停止按钮在下面的控制区里，这里只提示状态
             banner("正在跟随「\(central.selectedCurve?.name ?? "")」", symbol: "waveform.path") {
-                CapsuleButton("停止", style: .danger) {
-                    central.stopFollowing()
-                }
-                .frame(width: 72)
+                EmptyView()
             }
         case .finished:
             banner("曲线已走完，已关闭 PID", symbol: "checkmark.circle") {

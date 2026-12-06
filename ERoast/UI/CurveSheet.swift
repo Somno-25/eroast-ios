@@ -12,7 +12,6 @@ struct CurveSheet: View {
     @State private var confirmDelete: RoastCurve?
     @State private var importError: String?
 
-    /// 系统当前给 .alog 这个扩展名对应的类型
     /// 烘豆机的计时已经超过曲线的长度：多半是上一锅的计时没有清零
     private var timerBeyondCurve: Bool {
         guard let second = central.telemetry?.seconds, let curve = central.selectedCurve else { return false }

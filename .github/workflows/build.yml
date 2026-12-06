@@ -96,11 +96,11 @@ jobs:
             xcrun simctl io "$DEVICE" screenshot --type=png "screenshots/$3.png"
           }
           for SCREEN in roast following empty save settings curves devices records record; do
-            shot "$SCREEN" 4 "$SCREEN"
+            shot "$SCREEN" 6 "$SCREEN"
           done
           xcrun simctl ui "$DEVICE" appearance dark
-          shot roast 4 roast-dark
-          shot settings 4 settings-dark
+          shot roast 6 roast-dark
+          shot settings 6 settings-dark
           xcrun simctl ui "$DEVICE" appearance light
           xcrun simctl terminate "$DEVICE" com.somno25.eroast >/dev/null 2>&1 || true
 
