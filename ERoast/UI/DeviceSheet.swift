@@ -153,7 +153,7 @@ struct DeviceSheet: View {
     // MARK: - 诊断
 
     /// 暂停通讯记录时显示的那一份；nil 表示跟着实时更新
-    @State private var frozenLog: [LogEvent]?
+    @State private var frozenLog: [ERoastCentral.LogEvent]?
     @State private var copied = false
 
     private var diagnostics: some View {
@@ -231,7 +231,7 @@ struct DeviceSheet: View {
         }
     }
 
-    private func lines(_ events: [LogEvent]) -> String {
+    private func lines(_ events: [ERoastCentral.LogEvent]) -> String {
         events.reversed()
             .map { "\(Self.timeFormatter.string(from: $0.time))  \($0.text)" }
             .joined(separator: "\n")
