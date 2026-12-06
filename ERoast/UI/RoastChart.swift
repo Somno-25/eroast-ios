@@ -110,7 +110,7 @@ struct RoastChart: View {
                 }
             }
         }
-        .frame(height: 190)
+        .frame(height: 172)
         // 事件名画在图的上方，这里留出位置
         .padding(.top, 22)
     }
@@ -213,12 +213,16 @@ struct RoastLanes: View {
     }
 
     private func laneRow(_ lane: Lane) -> some View {
-        // 没有固定范围时按数据自动，上下各留一点空隙
+        // 没有固定范围时按数据自动。上下都多留一些空隙，让刻度画在图的内部，
+        // 相邻两条小图的刻度文字才不会叠在一起
         let values = lane.points.map(\.value)
         let low = values.min() ?? 0
         let high = values.max() ?? 0
-        let margin = max((high - low) * 0.15, 0.5)
+        let margin = max((high - low) * 0.45, 1.5)
         let domain: ClosedRange<Double> = lane.range ?? (low - margin)...(high + margin)
+        let ticks: [Double] = lane.range == nil
+            ? [low, (low + high) / 2, high]
+            : [0, 50, 100]
         return Chart {
             ForEach(lane.points) { point in
                 // 只有一个点时画不成线，画一个点
@@ -237,7 +241,7 @@ struct RoastLanes: View {
         .chartXAxis(.hidden)
         // 右侧的数值刻度和横向网格线，与上面的温度图一致
         .chartYAxis {
-            AxisMarks(position: .trailing, values: lane.range == nil ? [Double](arrayLiteral: domain.lowerBound, (domain.lowerBound + domain.upperBound) / 2, domain.upperBound) : [0, 50, 100]) { value in
+            AxisMarks(position: .trailing, values: ticks) { value in
                 AxisGridLine().foregroundStyle(Theme.line)
                 AxisValueLabel {
                     if let number = value.as(Double.self) {
@@ -248,7 +252,9 @@ struct RoastLanes: View {
                 }
             }
         }
-        .frame(height: 30)
+        // 两条小图之间留一点空隙，刻度文字不互相挤
+        .padding(.bottom, 5)
+        .frame(height: 40)
     }
 }
 

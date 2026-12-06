@@ -41,6 +41,8 @@ struct DeviceCard: View {
             }
             .padding(20)
         }
+        // 高度跟着内容走，内容多到超过 460 点时才在卡片里滚动
+        .fixedSize(horizontal: false, vertical: true)
         .frame(maxHeight: 460)
         .background(
             RoundedRectangle(cornerRadius: 20, style: .continuous)
