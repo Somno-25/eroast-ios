@@ -14,7 +14,11 @@ struct CurveSheet: View {
     @State private var importError: String?
 
     /// 系统当前给 .alog 这个扩展名对应的类型
-    private static let alogType = UTType(filenameExtension: "alog") ?? UTType(exportedAs: "com.somno25.alog")
+    /// 烘豆机的计时已经超过曲线的长度：多半是上一锅的计时没有清零
+    private var timerBeyondCurve: Bool {
+        guard let second = central.telemetry?.seconds, let curve = central.selectedCurve else { return false }
+        return second >= curve.durationSeconds
+    }
 
     private var isReady: Bool {
         if case .ready = central.link { return true }
@@ -41,20 +45,23 @@ struct CurveSheet: View {
                 .padding(.bottom, 32)
             }
         }
-        // .alog 在真机上可能已经被别的 app 注册成别的类型：让系统按扩展名去解析它当前对应的类型，
-        // 不写死我们自己的标识；再放宽到任意文件。
-        .fileImporter(isPresented: $showImporter,
-                      allowedContentTypes: [Self.alogType, .json, .plainText, .data, .item],
-                      allowsMultipleSelection: false) { result in
-            // 记下选择器返回了什么，方便排查（在「设备」面板的通讯记录里）
-            switch result {
-            case .success(let urls):
-                central.note("文件选择器返回 \(urls.count) 个文件：\(urls.map(\.lastPathComponent).joined(separator: "、"))")
-            case .failure(let error):
-                // 用户点「取消」也会走到这里
-                central.note("文件选择器没有返回文件：\(error.localizedDescription)")
-            }
-            importCurve(result)
+        // 文件选择器用 UIKit 的原生写法（与 BeanCard 相同）：放行全部文件，并让系统拷贝一份交给 app
+        .sheet(isPresented: $showImporter) {
+            NativeFilePicker(onPick: { result in
+                showImporter = false
+                switch result {
+                case .success(let url):
+                    central.note("文件选择器返回了 \(url.lastPathComponent)")
+                    importError = central.importCurve(at: url)
+                case .failure(let error):
+                    central.note("文件选择器出错：\(error.localizedDescription)")
+                    importError = error.localizedDescription
+                }
+            }, onCancel: {
+                showImporter = false
+                central.note("文件选择器被取消")
+            })
+            .ignoresSafeArea()
         }
         .confirmationDialog("开始跟随这条曲线？", isPresented: $confirmFollow, titleVisibility: .visible) {
             Button("开始跟随") {
@@ -96,15 +103,20 @@ struct CurveSheet: View {
                         .foregroundStyle(Theme.fg2)
                 } else {
                     CapsuleButton("开始跟随", style: .primary,
-                                  enabled: isReady && central.selectedCurve != nil) {
+                                  enabled: isReady && central.selectedCurve != nil && !timerBeyondCurve) {
                         confirmFollow = true
                     }
                     if !isReady {
                         Caption(text: "需要先连接烘豆机")
                     } else if central.selectedCurve == nil {
                         Caption(text: "先在下面选择一条曲线")
+                    } else if timerBeyondCurve {
+                        Text("烘豆机的计时是 \(Format.clock(central.telemetry?.seconds))，已经超过这条曲线的长度 \(Format.clock(central.selectedCurve?.durationSeconds ?? 0))。请先在机器上把计时清零，再点「开始跟随」。")
+                            .font(Theme.text(12))
+                            .foregroundStyle(Theme.fg2)
+                            .fixedSize(horizontal: false, vertical: true)
                     } else {
-                        Caption(text: "按当前计时开始；如果计时还没清零，请先在机器上清零并投豆")
+                        Caption(text: "从当前计时 \(Format.clock(central.telemetry?.seconds)) 开始，曲线长 \(Format.clock(central.selectedCurve?.durationSeconds ?? 0))。请先投豆；计时不是 0:00 的话，请先在机器上清零")
                     }
                 }
             } else {
@@ -204,16 +216,6 @@ struct CurveSheet: View {
     }
 
     // MARK: - 操作
-
-    private func importCurve(_ result: Result<[URL], Error>) {
-        do {
-            if let url = try result.get().first {
-                importError = central.importCurve(at: url)
-            }
-        } catch {
-            importError = error.localizedDescription
-        }
-    }
 
     private func makeCurve() {
         if central.followState == .active {
