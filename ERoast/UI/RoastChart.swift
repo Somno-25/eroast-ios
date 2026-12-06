@@ -180,58 +180,63 @@ struct RoastLanes: View {
         ]
     }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        // 名称和当前值放在小图上面的一行，用颜色对应下面的线；
+        // 不放成图旁边的单独一栏，小图才和温度图一样宽，横轴对得齐
+        HStack(spacing: 16) {
             ForEach(lanes) { lane in
-                laneRow(lane)
+                label(lane)
             }
+        }
+        ForEach(lanes) { lane in
+            laneRow(lane)
+        }
+    }
+
+    private func label(_ lane: Lane) -> some View {
+        let current = lane.points.last?.value
+        let value = current.map { String(format: "%." + String(lane.digits) + "f", $0) } ?? "--"
+        return HStack(alignment: .firstTextBaseline, spacing: 3) {
+            Circle().fill(lane.color).frame(width: 6, height: 6)
+            Text(lane.name)
+                .font(Theme.text(11))
+                .foregroundStyle(Theme.fg3)
+            Text(value)
+                .font(Theme.number(12, .medium))
+                .foregroundStyle(lane.color)
+            Text(lane.unit)
+                .font(Theme.text(10))
+                .foregroundStyle(Theme.fg3)
         }
     }
 
     private func laneRow(_ lane: Lane) -> some View {
-        let current = lane.points.last?.value
         // 没有固定范围时按数据自动，上下各留一点空隙
         let values = lane.points.map(\.value)
         let low = values.min() ?? 0
         let high = values.max() ?? 0
         let margin = max((high - low) * 0.15, 0.5)
         let domain: ClosedRange<Double> = lane.range ?? (low - margin)...(high + margin)
-        return ZStack(alignment: .leading) {
-            Chart {
-                ForEach(lane.points) { point in
-                    // 只有一个点时画不成线，画一个点
-                    if lane.points.count == 1 {
-                        PointMark(x: .value("时间", point.second), y: .value("数值", point.value))
-                    } else {
-                        LineMark(x: .value("时间", point.second), y: .value("数值", point.value),
-                                 series: .value("线", lane.name))
-                    }
+        return Chart {
+            ForEach(lane.points) { point in
+                // 只有一个点时画不成线，画一个点
+                if lane.points.count == 1 {
+                    PointMark(x: .value("时间", point.second), y: .value("数值", point.value))
+                } else {
+                    LineMark(x: .value("时间", point.second), y: .value("数值", point.value),
+                             series: .value("线", lane.name))
                 }
-                .foregroundStyle(lane.color)
-                .interpolationMethod(.linear)
             }
-            .chartXScale(domain: 0...xMax)
-            .chartYScale(domain: domain)
-            .chartXAxis(.hidden)
-            .chartYAxis(.hidden)
-            // 温度图右侧留给刻度文字的宽度
-            .padding(.trailing, 8)
-            // 名称和当前值盖在图的左端。不放成单独一栏，小图才和温度图一样宽，横轴对得齐
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
-                Text(lane.name)
-                    .font(Theme.text(11))
-                    .foregroundStyle(Theme.fg3)
-                Text(current.map { String(format: "%.(lane.digits)f", $0) } ?? "--")
-                    .font(Theme.number(12, .medium))
-                    .foregroundStyle(lane.color)
-                Text(lane.unit)
-                    .font(Theme.text(10))
-                    .foregroundStyle(Theme.fg3)
-            }
-            .padding(.horizontal, 5)
-            .background(Theme.bg)
+            .foregroundStyle(lane.color)
+            .interpolationMethod(.linear)
         }
-        .frame(height: 26)    }
+        .chartXScale(domain: 0...xMax)
+        .chartYScale(domain: domain)
+        .chartXAxis(.hidden)
+        .chartYAxis(.hidden)
+        // 温度图右侧留给刻度文字的宽度
+        .padding(.trailing, 8)
+        .frame(height: 24)
+    }
 }
 
 /// 曲线列表里的小缩略图

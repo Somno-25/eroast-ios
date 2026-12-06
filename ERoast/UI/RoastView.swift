@@ -88,35 +88,11 @@ struct RoastView: View {
                         .foregroundStyle(Theme.fg3)
                 }
             }
-            HStack(spacing: 28) {
-                metric("升温率", isReady ? (central.ror.map { String(format: "%.1f", $0) } ?? "--") : "--", unit: "℃/min")
-                metric("目标", Format.temp(telemetry?.targetTemp), unit: "℃")
-                metric("火力", telemetry?.firePower.map { String(format: "%.0f", $0) } ?? "--", unit: "%")
-                metric("风力", telemetry?.windPower.map { String(format: "%.0f", $0) } ?? "--", unit: "%")
-            }
             if !isReady, let error = central.lastError {
                 Text(error)
                     .font(Theme.text(12))
                     .foregroundStyle(Theme.fg2)
                     .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-    }
-
-    private func metric(_ title: String, _ value: String, unit: String? = nil) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(title)
-                .font(Theme.text(11))
-                .foregroundStyle(Theme.fg3)
-            HStack(alignment: .firstTextBaseline, spacing: 2) {
-                Text(value)
-                    .font(Theme.number(18, .medium))
-                    .foregroundStyle(Theme.fg)
-                if let unit {
-                    Text(unit)
-                        .font(Theme.text(10))
-                        .foregroundStyle(Theme.fg3)
-                }
             }
         }
     }
@@ -214,13 +190,19 @@ struct RoastView: View {
             dashedLegend(central.selectedCurve == nil ? "目标" : "目标曲线")
             Spacer()
             if isReady {
+                // 升温率、火力、风力的当前值在小图上面一行；这里放目标和 PID
+                Text("目标 \(Format.temp(telemetry?.targetTemp)) ℃")
+                    .font(Theme.text(11))
+                    .foregroundStyle(Theme.fg2)
                 Text(telemetry?.pidEnabled == true ? "PID 开" : "PID 关")
                     .font(Theme.text(11))
                     .foregroundStyle(telemetry?.pidEnabled == true ? Theme.fg : Theme.fg3)
+                if freshness != "" {
+                    Text(freshness)
+                        .font(Theme.text(11))
+                        .foregroundStyle(Theme.fg3)
+                }
             }
-            Text(freshness)
-                .font(Theme.text(11))
-                .foregroundStyle(Theme.fg3)
         }
     }
 
