@@ -21,6 +21,33 @@ enum ClientError: Error, Equatable {
     case timeout
     case exception(code: UInt8)
     case valueOutOfRange
+
+    /// 给用户看的原因
+    var message: String {
+        switch self {
+        case .notConnected: return "没有连接烘豆机"
+        case .busy: return "上一条指令还没有完成"
+        case .timeout: return "烘豆机没有回应"
+        case .exception(let code): return "烘豆机拒绝了这条指令（代码 \(code)）"
+        case .valueOutOfRange: return "数值超出范围"
+        }
+    }
+}
+
+func errorText(_ error: Error) -> String {
+    (error as? ClientError)?.message ?? error.localizedDescription
+}
+
+/// 控制区顶上的一行反馈：指令发出去了没有。
+struct ControlFeedback: Equatable {
+    enum State: Equatable {
+        case sending
+        case ok
+        case failed
+    }
+
+    let state: State
+    let text: String
 }
 
 /// 蓝牙相关常量。放在类外，系统回调里也能直接用。
@@ -79,8 +106,14 @@ final class ERoastCentral: NSObject, ObservableObject {
     @Published private(set) var samples: [RoastSample] = []
     @Published private(set) var ror: Double?
 
+    /// 最近一条控制指令的反馈（发送中 / 已生效 / 没有成功），显示在控制区里
+    @Published private(set) var controlFeedback: ControlFeedback?
+    private var feedbackTask: Task<Void, Never>?
+
     /// 正在记录一锅（计时一开始走就自动开始记录）
     @Published private(set) var isRecording = false
+    /// 这一锅已经保存过：计时没清零之前不再重新记录，免得同一锅存成两条
+    private var recordingArchived = false
     @Published private(set) var events: [RoastEvent] = []
     @Published private(set) var recordStartedAt: Date?
 
@@ -231,6 +264,10 @@ final class ERoastCentral: NSObject, ObservableObject {
             applyDemo(second)
         }
         events = DemoData.events()
+        if screen == .roast {
+            // 截图里能看到控制区的反馈样式
+            controlFeedback = ControlFeedback(state: .ok, text: "火力调到 65.0 %：机器已确认")
+        }
         if screen == .following {
             followCurveID = selectedCurve?.id
             followState = .active
@@ -422,14 +459,20 @@ final class ERoastCentral: NSObject, ObservableObject {
         recordID = UUID()
     }
 
-    /// 标记一个事件（脱水、一爆、二爆、出豆）
+    /// 标记一个事件（脱水、一爆、二爆、出豆）。同一种事件只会有一个：再点一下是取消标记。
     func markEvent(_ kind: RoastEventKind) {
         guard case .ready = link, let telemetry, let second = telemetry.seconds else { return }
+        if let index = events.firstIndex(where: { $0.kind == kind }) {
+            events.remove(at: index)
+            appendLog("取消\(kind.label)的标记")
+            return
+        }
         if !isRecording { beginRecording(at: second) }
         events.append(RoastEvent(second: second, beanTemp: telemetry.beanTemp ?? 0, kind: kind))
         appendLog("标记\(kind.label) · \(Format.clock(second))")
     }
 
+    /// 保存这一锅。保存后曲线留在屏幕上；烘豆机的计时清零之前不会再记一条。
     func saveRecording(beanName: String, weightGrams: Double?, note: String) {
         var record = makeRecord(finished: true)
         record.beanName = beanName.trimmingCharacters(in: .whitespaces)
@@ -437,7 +480,8 @@ final class ERoastCentral: NSObject, ObservableObject {
         record.note = note
         roasts.upsert(record)
         appendLog("已保存这一锅（\(Format.clock(record.durationSeconds))）")
-        resetRecording()
+        isRecording = false
+        recordingArchived = true
     }
 
     func discardRecording() {
@@ -452,6 +496,7 @@ final class ERoastCentral: NSObject, ObservableObject {
 
     private func resetRecording() {
         isRecording = false
+        recordingArchived = false
         recordStartedAt = nil
         events = []
         samples = []
@@ -472,11 +517,6 @@ final class ERoastCentral: NSObject, ObservableObject {
     /// 刚发出去、机器还没回报的新值（寄存器地址 → 原始值）。连点几下时在此基础上继续加减。
     private var commandValues: [Int: Int] = [:]
 
-    private var canControl: Bool {
-        // 演示模式只看界面，不写任何东西
-        Demo.screen == nil && { if case .ready = link { return true }; return false }()
-    }
-
     /// 界面上显示的火力/风力原始值（×0.1 %）：优先用刚发出的新值
     func commandedValue(at address: Int) -> Int? {
         commandValues[address] ?? registers[address].map(Int.init)
@@ -484,66 +524,49 @@ final class ERoastCentral: NSObject, ObservableObject {
 
     /// 启动烘焙。与官方 app 一致：先写当前风力，再写「启动」（R13=1）。
     func startRoasting() {
-        guard canControl else { return }
-        Task { @MainActor in
-            do {
-                var detail = ""
-                if let wind = registers[RegisterMap.Address.windPower] {
-                    try await writeRegister(address: RegisterMap.Address.windPower, value: Int(wind))
-                    detail = "地址12=\(wind), "
-                }
-                try await writeRegister(address: RegisterMap.Address.startRoast, value: 1)
-                note("启动烘焙成功：\(detail)地址13=1")
-            } catch {
-                note("启动烘焙失败：\(error.localizedDescription)")
+        performControl("启动烘焙") {
+            var detail = ""
+            if let wind = registers[RegisterMap.Address.windPower] {
+                try await writeRegister(address: RegisterMap.Address.windPower, value: Int(wind))
+                detail = "地址12=\(wind), "
             }
+            try await writeRegister(address: RegisterMap.Address.startRoast, value: 1)
+            return detail + "地址13=1"
         }
     }
 
     /// 投豆。与官方 app 一致：先写当前风力，把计时清零（R2=0）；
     /// 选中了目标曲线时再打开 PID，并从这一锅开始跟随。
     func charge() {
-        guard canControl else { return }
         let curve = selectedCurve
-        Task { @MainActor in
-            do {
-                if let wind = registers[RegisterMap.Address.windPower] {
-                    try await writeRegister(address: RegisterMap.Address.windPower, value: Int(wind))
-                }
-                try await writeRegister(address: RegisterMap.Address.roastTime, value: 0)
-                if let curve {
-                    try await writeRegister(address: RegisterMap.Address.pid, value: 1)
-                    followCurveID = curve.id
-                    consecutiveWriteFailures = 0
-                    followState = .active
-                    note("投豆成功：计时清零，打开 PID，开始跟随「\(curve.name)」")
-                } else {
-                    note("投豆成功：计时清零（没有选择曲线，没有打开 PID）")
-                }
-            } catch {
-                note("投豆失败：\(error.localizedDescription)")
+        performControl("投豆") {
+            if let wind = registers[RegisterMap.Address.windPower] {
+                try await writeRegister(address: RegisterMap.Address.windPower, value: Int(wind))
             }
+            try await writeRegister(address: RegisterMap.Address.roastTime, value: 0)
+            if let curve {
+                try await writeRegister(address: RegisterMap.Address.pid, value: 1)
+                followCurveID = curve.id
+                consecutiveWriteFailures = 0
+                followState = .active
+                return "计时清零，打开 PID，开始跟随「\(curve.name)」"
+            }
+            return "计时清零（没有选择曲线，没有打开 PID）"
         }
     }
 
     /// 停止。与官方 app 一致：写「停止」（R14=1），再关闭 PID（R15=0）。
     func stopRoasting() {
-        guard canControl else { return }
-        if followState == .active { followState = .idle }
-        Task { @MainActor in
-            do {
-                try await writeRegister(address: RegisterMap.Address.stopOrDrop, value: 1)
-                try await writeRegister(address: RegisterMap.Address.pid, value: 0)
-                note("停止成功：地址14=1，地址15=0")
-            } catch {
-                note("停止失败：\(error.localizedDescription)。请在机器面板上确认已经停止")
-            }
+        performControl("停止") {
+            try await writeRegister(address: RegisterMap.Address.stopOrDrop, value: 1)
+            try await writeRegister(address: RegisterMap.Address.pid, value: 0)
+            if followState == .active { followState = .idle }
+            return "地址14=1，地址15=0"
         }
     }
 
     /// 调节火力（每次 5 %）或风力（每次 1 %）。范围 0–100 %，与官方 app 一致。
     func adjust(_ address: Int, name: String, byTenths delta: Int) {
-        guard canControl else { return }
         let base = commandedValue(at: address)
         guard let base else { return }
         let next = min(RegisterMap.powerLimit, max(0, base + delta))
@@ -552,14 +575,45 @@ final class ERoastCentral: NSObject, ObservableObject {
             return
         }
         commandValues[address] = next
-        Task { @MainActor in
+        performControl("\(name)调到 \(String(format: "%.1f", Double(next) / 10)) %") {
             do {
                 try await writeRegister(address: address, value: next)
-                note("\(name)设置成功：地址\(address)=\(next)")
             } catch {
                 self.commandValues[address] = nil
-                note("\(name)设置失败：\(error.localizedDescription)")
+                throw error
             }
+            return "地址\(address)=\(next)"
+        }
+    }
+
+    /// 执行一个操作里的几条写入，并在控制区显示进度：发送中 → 已生效 / 没有成功。
+    private func performControl(_ name: String, _ writes: @escaping @MainActor () async throws -> String?) {
+        // 演示模式只看界面，不写任何东西
+        guard Demo.screen == nil, case .ready = link else { return }
+        feedbackTask?.cancel()
+        controlFeedback = ControlFeedback(state: .sending, text: name)
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let detail = try await writes()
+                self.note("\(name)成功：\(detail ?? "")")
+                self.showFeedback(.ok, "\(name)：机器已确认")
+            } catch {
+                self.note("\(name)没有成功：\(errorText(error))")
+                self.showFeedback(.failed, "\(name)没有成功：\(errorText(error))")
+            }
+        }
+    }
+
+    /// 显示一条反馈，过几秒后收起。发送中的提示留得久一些，网络慢时也看得见。
+    private func showFeedback(_ state: ControlFeedback.State, _ text: String) {
+        feedbackTask?.cancel()
+        controlFeedback = ControlFeedback(state: state, text: text)
+        feedbackTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(state == .failed ? 8 : 2.5))
+            // 被取消的任务不会停在这里，会继续往下执行
+            guard !Task.isCancelled, let self, self.controlFeedback?.state == state else { return }
+            self.controlFeedback = nil
         }
     }
 
@@ -697,7 +751,7 @@ final class ERoastCentral: NSObject, ObservableObject {
                 try await self.writeRegister(address: command.address, value: command.value)
                 self.consecutiveWriteFailures = 0
             } catch {
-                self.appendLog("写入\(command.name)没有成功：\(error.localizedDescription)")
+                self.appendLog("写入\(command.name)没有成功：\(errorText(error))")
                 self.consecutiveWriteFailures += 1
                 if self.consecutiveWriteFailures >= 3, self.followState == .active {
                     self.followState = .interrupted("连续 3 条指令没有得到烘豆机回应，已停止跟随。请在机器面板上确认 PID 已关闭。")
@@ -730,23 +784,41 @@ final class ERoastCentral: NSObject, ObservableObject {
         stopPolling()
         pollTask = Task { @MainActor [weak self] in
             guard let self else { return }
+            // 按批轮流读。读到哪一批就记到哪一批：中间插进控制指令时，下一轮从下一批接着读
+            var index = 0
             while !Task.isCancelled {
-                await self.flushWrites()
-                for (index, batch) in RegisterMap.batches.enumerated() {
-                    if Task.isCancelled { break }
-                    do {
-                        let values = try await self.readRegisters(start: batch.start, count: batch.count)
-                        for (offset, value) in values.enumerated() {
-                            self.registers[batch.start + offset] = value
-                        }
-                        self.consumeTelemetry()
-                    } catch {
-                        // 超时或异常应答：跳过这一批，下一轮再读
+                await self.waitWrites()
+                let batch = RegisterMap.batches[index]
+                do {
+                    let values = try await self.readRegisters(start: batch.start, count: batch.count)
+                    for (offset, value) in values.enumerated() {
+                        self.registers[batch.start + offset] = value
                     }
-                    let gap = index == RegisterMap.batches.count - 1 ? RegisterMap.cycleGap : RegisterMap.batchGap
-                    try? await Task.sleep(nanoseconds: gap)
+                    self.consumeTelemetry()
+                } catch {
+                    // 超时或异常应答（包括给控制指令让路）：跳过这一批，下一轮再读
                 }
+                index = (index + 1) % RegisterMap.batches.count
+                await self.pause(index == 0 ? RegisterMap.cycleGap : RegisterMap.batchGap)
             }
+        }
+    }
+
+    /// 有指令在发时，读取先让路
+    private func waitWrites() async {
+        while !Task.isCancelled, isFlushing || !pendingWrites.isEmpty {
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+    }
+
+    /// 批与批之间的间隔。期间来了控制指令就提前结束，让指令先发。
+    private func pause(_ gap: UInt64) async {
+        var remaining = gap
+        while remaining > 0, !Task.isCancelled {
+            let slice = min(remaining, UInt64(40_000_000))
+            do { try await Task.sleep(nanoseconds: slice) } catch { return }
+            remaining -= slice
+            if isFlushing || !pendingWrites.isEmpty { return }
         }
     }
 
@@ -781,17 +853,27 @@ final class ERoastCentral: NSObject, ObservableObject {
         }
     }
 
-    /// 写一个寄存器，等待设备原样回显后才返回。写入会排在下一批轮询之前执行。
+    /// 写一个寄存器，等待设备原样回显后才返回。
+    /// 写入不排队等下一轮轮询：点一下就发，正在等应答的那一批读取会让路。
     func writeRegister(address: Int, value: Int) async throws {
         guard value >= 0, value <= 0xFFFF else { throw ClientError.valueOutOfRange }
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             pendingWrites.append(PendingWrite(address: address, value: UInt16(value), continuation: continuation))
+            // 正在等应答的那一批读取让路（下一轮会接着读它），指令马上发出
+            failPendingRead(with: ClientError.busy)
+            Task { @MainActor [weak self] in await self?.flushWrites() }
         }
     }
 
+    /// 同一时刻只有一个地方在发写入，避免两条指令的应答混在一起
+    private var isFlushing = false
+
     private func flushWrites() async {
-        while !pendingWrites.isEmpty {
-            let write = pendingWrites.removeFirst()
+        guard !isFlushing else { return }
+        isFlushing = true
+        defer { isFlushing = false }
+        while let write = pendingWrites.first {
+            pendingWrites.removeFirst()
             var sent = false
             var lastError: Error = ClientError.timeout
             for attempt in 0...RegisterMap.writeRetries {
@@ -801,6 +883,8 @@ final class ERoastCentral: NSObject, ObservableObject {
                     break
                 } catch {
                     lastError = error
+                    // 已经断开就不必重试了
+                    if case ClientError.notConnected = error { break }
                     if attempt < RegisterMap.writeRetries {
                         try? await Task.sleep(for: .milliseconds(200))
                     }
@@ -815,7 +899,7 @@ final class ERoastCentral: NSObject, ObservableObject {
     }
 
     private func sendWrite(_ write: PendingWrite) async throws {
-        guard writeChar != nil else { throw ClientError.notConnected }
+        guard peripheral != nil, writeChar != nil else { throw ClientError.notConnected }
         let timeout = RegisterMap.writeTimeout
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             pendingWrite = PendingWrite(address: write.address, value: write.value, continuation: continuation)
@@ -949,7 +1033,7 @@ final class ERoastCentral: NSObject, ObservableObject {
         guard let second = telemetry.seconds else { return }
         rorTracker.resetIfRewound(to: second)
         if second < (samples.last?.second ?? 0) {
-            // 计时被清零：新的一锅开始了，上一锅自动保存
+            // 计时被清零：新的一锅开始了。上一锅记了东西、还没有保存过的，自动保存
             if isRecording, samples.count >= 30 {
                 roasts.upsert(makeRecord(finished: true))
             }
@@ -957,7 +1041,7 @@ final class ERoastCentral: NSObject, ObservableObject {
         }
         if let beanTemp = telemetry.beanTemp, samples.last?.second != second {
             // 计时还在 0 时只留一个点，等开始走了才算开始记录
-            if !isRecording, second > 0 { beginRecording(at: second) }
+            if !isRecording, !recordingArchived, second > 0 { beginRecording(at: second) }
             samples.append(RoastSample(second: second,
                                        beanTemp: beanTemp,
                                        targetTemp: telemetry.targetTemp,

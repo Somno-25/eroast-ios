@@ -43,8 +43,13 @@ struct RoastChart: View {
     }
 
     private var xMax: Int {
+        Self.xMax(samples: samples, curve: curve)
+    }
+
+    /// 时间轴的右端：曲线和记录里较晚的那个，再多留约 8%，最后一个刻度的文字不会被截断。
+    /// 温度图和下面的小图共用它，上下才对得齐。
+    static func xMax(samples: [RoastSample], curve: RoastCurve?) -> Int {
         let last = max(samples.last?.second ?? 0, curve?.durationSeconds ?? 0)
-        // 右边留出约 8%，最后一个刻度的文字不会被截断
         return max(120, Int((Double(last) * 1.08).rounded(.up)))
     }
 
@@ -125,6 +130,105 @@ struct RoastChart: View {
         }
         .foregroundStyle(by: .value("系列", series.name))
         .interpolationMethod(.linear)
+    }
+}
+
+/// 温度图下面的三条小图：升温率、火力、风力。横轴与温度图一致，一眼能看出
+/// 火力、风力的变化和升温率的变化是在同一时刻。
+struct RoastLanes: View {
+    var samples: [RoastSample]
+    /// 与上面温度图共用的横轴右端
+    var xMax: Int
+
+    private struct Lane: Identifiable {
+        struct Point {
+            let second: Double
+            let value: Double
+        }
+
+        let name: String
+        let color: Color
+        let points: [Point]
+        let unit: String
+        let digits: Int
+        /// 纵轴固定范围；nil 表示按数据自动
+        let range: ClosedRange<Double>?
+        var id: String { name }
+    }
+
+    private var lanes: [Lane] {
+        let bySecond = Dictionary(samples.map { ($0.second, $0.beanTemp) }, uniquingKeysWith: { first, _ in first })
+        // 升温率：30 秒窗口，与 RoRTracker 的算法一致
+        var ror: [Lane.Point] = []
+        for sample in samples {
+            guard let before = bySecond[sample.second - RoRTracker.window] else { continue }
+            ror.append(Lane.Point(second: Double(sample.second),
+                                  value: abs(sample.beanTemp - before) / RoRTracker.divisor))
+        }
+        func power(_ keyPath: KeyPath<RoastSample, Double?>) -> [Lane.Point] {
+            samples.compactMap { sample in
+                sample[keyPath: keyPath].map { Lane.Point(second: Double(sample.second), value: $0) }
+            }
+        }
+        return [
+            Lane(name: "升温率", color: Theme.fg2, points: ror, unit: "℃/min", digits: 1, range: nil),
+            Lane(name: "火力", color: Theme.accent, points: power(\.firePower), unit: "%", digits: 0, range: 0...100),
+            Lane(name: "风力", color: Theme.green, points: power(\.windPower), unit: "%", digits: 0, range: 0...100),
+        ]
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(lanes) { lane in
+                laneRow(lane)
+            }
+        }
+    }
+
+    private func laneRow(_ lane: Lane) -> some View {
+        let current = lane.points.last?.value
+        // 没有固定范围时按数据自动，上下各留一点空隙
+        let values = lane.points.map(\.value)
+        let low = values.min() ?? 0
+        let high = values.max() ?? 0
+        let margin = max((high - low) * 0.15, 0.5)
+        let domain: ClosedRange<Double> = lane.range ?? (low - margin)...(high + margin)
+        return HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 0) {
+                Text(lane.name)
+                    .font(Theme.text(11))
+                    .foregroundStyle(Theme.fg3)
+                HStack(alignment: .firstTextBaseline, spacing: 2) {
+                    Text(current.map { String(format: "%.\(lane.digits)f", $0) } ?? "--")
+                        .font(Theme.number(13, .medium))
+                        .foregroundStyle(lane.color)
+                    Text(lane.unit)
+                        .font(Theme.text(10))
+                        .foregroundStyle(Theme.fg3)
+                }
+            }
+            .frame(width: 70, alignment: .leading)
+            Chart {
+                ForEach(lane.points) { point in
+                    // 只有一个点时画不成线，画一个点
+                    if lane.points.count == 1 {
+                        PointMark(x: .value("时间", point.second), y: .value("数值", point.value))
+                    } else {
+                        LineMark(x: .value("时间", point.second), y: .value("数值", point.value),
+                                 series: .value("线", lane.name))
+                    }
+                }
+                .foregroundStyle(lane.color)
+                .interpolationMethod(.linear)
+            }
+            .chartXScale(domain: 0...xMax)
+            .chartYScale(domain: domain)
+            .chartXAxis(.hidden)
+            .chartYAxis(.hidden)
+            // 温度图右侧有刻度文字，这里留出同样的宽度，两条图的横轴才对齐
+            .padding(.trailing, 30)
+            .frame(height: 28)
+        }
     }
 }
 

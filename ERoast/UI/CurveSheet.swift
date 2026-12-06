@@ -1,27 +1,16 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// 目标曲线面板：导入 Artisan 的 .alog、用记录生成曲线、选择曲线，以及开始/停止跟随。
+/// 目标曲线面板：导入 Artisan 的 .alog、用记录生成曲线、选择曲线。
+/// 选中一条就回到烘焙页；开始跟随是在烘焙页点「投豆」。
 struct CurveSheet: View {
     @EnvironmentObject var central: ERoastCentral
-    @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var curves: CurveStore
     @Binding var isPresented: Bool
 
     @State private var showImporter = false
     @State private var confirmDelete: RoastCurve?
     @State private var importError: String?
-
-    /// 烘豆机的计时已经超过曲线的长度：多半是上一锅的计时没有清零
-    private var timerBeyondCurve: Bool {
-        guard let second = central.telemetry?.seconds, let curve = central.selectedCurve else { return false }
-        return second >= curve.durationSeconds
-    }
-
-    private var isReady: Bool {
-        if case .ready = central.link { return true }
-        return false
-    }
 
     /// 当前这一锅够长的话，可以拿它生成曲线
     private var canMakeFromRecord: Bool {
@@ -33,11 +22,11 @@ struct CurveSheet: View {
             SheetHeader(title: "目标曲线") { isPresented = false }
             ScrollView {
                 VStack(alignment: .leading, spacing: 26) {
-                    followSection
                     curveSection
-                    Text("曲线是一串每秒的目标豆温。跟随开始后，app 按烘豆机的计时每秒写入一次目标温度，并打开机器的 PID；走完整条曲线会自动关闭 PID。启动、投豆、停止和排豆仍然在机器面板上操作。")
+                    Text("曲线是一串每秒的目标豆温。选中后回到烘焙页点「投豆」：计时清零，app 打开机器的 PID，并按烘豆机的计时每秒写入一次目标温度；走完整条曲线会自动关闭 PID。")
                         .font(Theme.text(12))
                         .foregroundStyle(Theme.fg3)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(.horizontal, 24)
                 .padding(.bottom, 32)
@@ -50,7 +39,9 @@ struct CurveSheet: View {
                 switch result {
                 case .success(let url):
                     central.note("文件选择器返回了 \(url.lastPathComponent)")
+                    // 导入成功就选中它，回到烘焙页
                     importError = central.importCurve(at: url)
+                    if importError == nil { isPresented = false }
                 case .failure(let error):
                     central.note("文件选择器出错：\(error.localizedDescription)")
                     importError = error.localizedDescription
@@ -79,39 +70,6 @@ struct CurveSheet: View {
         }
     }
 
-    // MARK: - 跟随
-
-    private var followSection: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            SectionTitle(title: "跟随", trailing: central.selectedCurve.map { "已选 \($0.name)" })
-            if central.followState == .active {
-                CapsuleButton("停止跟随，关闭 PID", style: .danger) {
-                    central.stopFollowing()
-                }
-                Text("正在跟随「\(central.selectedCurve?.name ?? "")」。直接断开蓝牙或退出 app，机器上的 PID 可能仍然开着。")
-                    .font(Theme.text(12))
-                    .foregroundStyle(Theme.fg2)
-            } else {
-                CapsuleButton("开始跟随", style: .primary,
-                              enabled: isReady && central.selectedCurve != nil && !timerBeyondCurve) {
-                    _ = central.startFollowing()
-                }
-                if !isReady {
-                    Caption(text: "需要先连接烘豆机")
-                } else if central.selectedCurve == nil {
-                    Caption(text: "先在下面选择一条曲线")
-                } else if timerBeyondCurve {
-                    Text("烘豆机的计时是 \(Format.clock(central.telemetry?.seconds))，已经超过这条曲线的长度 \(Format.clock(central.selectedCurve?.durationSeconds ?? 0))。请先在机器上把计时清零，再点「开始跟随」。")
-                        .font(Theme.text(12))
-                        .foregroundStyle(Theme.fg2)
-                        .fixedSize(horizontal: false, vertical: true)
-                } else {
-                    Caption(text: "从当前计时 \(Format.clock(central.telemetry?.seconds)) 开始，曲线长 \(Format.clock(central.selectedCurve?.durationSeconds ?? 0))。在「烘焙」页点「投豆」也可以：计时会清零并自动开始跟随")
-                }
-            }
-        }
-    }
-
     // MARK: - 曲线列表
 
     private var curveSection: some View {
@@ -134,7 +92,7 @@ struct CurveSheet: View {
                     makeCurve()
                 }
             }
-            Text("三种导入方式：① 点「导入」，在「文件」里点右下角「浏览」，进「我的 iPhone」或「iCloud 云盘」找到 .alog；② 在「文件」里长按 .alog，选「共享 → 烘豆」；③ 在「文件」里把 .alog 拷贝到「我的 iPhone → 烘豆」文件夹，app 会自动导入。")
+            Text("点「导入」后在「文件」里找到 .alog 就能导入；也可以在「文件」里长按 .alog，选「共享 → 烘豆」，或者把它拷贝到「我的 iPhone → 烘豆」文件夹，app 会自动导入。")
                 .font(Theme.text(12))
                 .foregroundStyle(Theme.fg3)
                 .fixedSize(horizontal: false, vertical: true)
@@ -147,11 +105,7 @@ struct CurveSheet: View {
             CurvePreview(curve: curve)
                 .frame(width: 96)
             Button {
-                if central.followState == .active, isSelected {
-                    // 正在跟随的就是它：换曲线之前先停
-                    central.stopFollowing()
-                }
-                central.selectedCurve = curve
+                select(curve)
             } label: {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(curve.name)
@@ -169,7 +123,7 @@ struct CurveSheet: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PressFeedback())
             Button {
                 confirmDelete = curve
             } label: {
@@ -195,11 +149,22 @@ struct CurveSheet: View {
 
     // MARK: - 操作
 
+    /// 选中一条曲线并回到烘焙页
+    private func select(_ curve: RoastCurve) {
+        if central.followState == .active, central.selectedCurve?.id != curve.id {
+            // 正在跟随的是另一条：换曲线之前先停
+            central.stopFollowing()
+        }
+        central.selectedCurve = curve
+        isPresented = false
+    }
+
     private func makeCurve() {
         if central.followState == .active {
             central.stopFollowing()
         }
         central.selectedCurve = curves.add(from: central.liveRecord)
+        isPresented = false
     }
 
     private func delete(_ curve: RoastCurve) {

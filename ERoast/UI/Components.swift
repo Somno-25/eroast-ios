@@ -8,17 +8,21 @@ enum CapsuleStyle {
     case danger
 }
 
-/// 胶囊按钮：主按钮深色实心，次按钮浅灰底。
+/// 胶囊按钮：主按钮深色实心，次按钮浅灰底。按下时变浅、略微缩小，一碰就有反应。
+/// tint 用在正在发送的指令上，等机器确认期间换成强调色。
 struct CapsuleButton: View {
     let title: String
     var style: CapsuleStyle = .secondary
     var enabled = true
+    var tint: Color? = nil
     let action: () -> Void
 
-    init(_ title: String, style: CapsuleStyle = .secondary, enabled: Bool = true, action: @escaping () -> Void) {
+    init(_ title: String, style: CapsuleStyle = .secondary, enabled: Bool = true,
+         tint: Color? = nil, action: @escaping () -> Void) {
         self.title = title
         self.style = style
         self.enabled = enabled
+        self.tint = tint
         self.action = action
     }
 
@@ -26,15 +30,25 @@ struct CapsuleButton: View {
         Button(action: action) {
             Text(title)
                 .font(Theme.text(14, .medium))
-                .foregroundStyle(style == .secondary ? Theme.fg : Theme.bg)
+                .foregroundStyle(style == .secondary && tint == nil ? Theme.fg : Theme.bg)
                 .lineLimit(1)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 12)
-                .background(Capsule().fill(style == .primary ? Theme.fg : (style == .danger ? Theme.red : Theme.fill)))
+                .background(Capsule().fill(tint ?? (style == .primary ? Theme.fg : (style == .danger ? Theme.red : Theme.fill))))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressFeedback())
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.4)
+    }
+}
+
+/// 按下的瞬间变浅并缩小一点
+struct PressFeedback: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .opacity(configuration.isPressed ? 0.55 : 1)
+            .scaleEffect(configuration.isPressed ? 0.97 : 1)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
     }
 }
 
