@@ -234,7 +234,7 @@ struct WrapLayout: Layout {
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        for (subview, position) in arranged(in: bounds.width, subviews: subviews).positions {
+        for (subview, position) in zip(subviews, arranged(in: bounds.width, subviews: subviews).positions) {
             subview.place(at: CGPoint(x: bounds.minX + position.x, y: bounds.minY + position.y), anchor: .topLeading)
         }
     }

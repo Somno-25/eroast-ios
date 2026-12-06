@@ -58,6 +58,7 @@ jobs:
             -scheme ERoast \
             -destination "platform=iOS Simulator,id=$DEVICE" \
             -only-testing:ERoastTests \
+            -derivedDataPath build-sim \
             CODE_SIGNING_ALLOWED=NO \
             > "$LOG" 2>&1; then
             echo "测试没有通过，失败的行："
@@ -96,11 +97,11 @@ jobs:
             xcrun simctl io "$DEVICE" screenshot --type=png "screenshots/$3.png"
           }
           for SCREEN in roast following empty settings curves devices records record; do
-            shot "$SCREEN" 6 "$SCREEN"
+            shot "$SCREEN" 3 "$SCREEN"
           done
           xcrun simctl ui "$DEVICE" appearance dark
-          shot roast 6 roast-dark
-          shot settings 6 settings-dark
+          shot roast 4 roast-dark
+          shot settings 4 settings-dark
           xcrun simctl ui "$DEVICE" appearance light
           xcrun simctl terminate "$DEVICE" com.somno25.eroast >/dev/null 2>&1 || true
 
@@ -213,6 +214,8 @@ jobs:
       # 放在发布之后：系统文件选择器的自动化操作偶尔会卡住，不能让它挡住出包
       - name: 导入曲线的操作测试（真的打开文件选择器选一个 .alog）
         continue-on-error: true
+        # 只在发布时跑；dev 分支改界面时不用每次都等它
+        if: github.ref == 'refs/heads/main'
         run: |
           DEVICE=$(xcrun simctl list devices available | grep -m1 "iPhone " | sed -E 's/.*\(([0-9A-Fa-f-]{36})\).*/\1/')
           [ -n "$DEVICE" ] || { echo "找不到可用的 iPhone 模拟器"; exit 1; }
