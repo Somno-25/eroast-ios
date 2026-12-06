@@ -2,10 +2,19 @@ import SwiftUI
 
 /// 设置面板
 struct SettingsSheet: View {
+    @EnvironmentObject var central: ERoastCentral
     @EnvironmentObject var settings: AppSettings
     @Binding var isPresented: Bool
     /// 打开设备面板（看通讯记录和寄存器）
     let openDiagnostics: () -> Void
+
+    @State private var machineParams = MachineParams(from: nil)
+    @State private var paramsLoaded = false
+
+    private var isReady: Bool {
+        if case .ready = central.link { return true }
+        return false
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -26,8 +35,12 @@ struct SettingsSheet: View {
                         }
                     }
 
+                    autoWindSection
+                    autoDropSection
+                    machineParamsSection
+
                     group("控制") {
-                        Text("启动、停止、投豆和火力、风力的调节都是直接发给烘豆机的指令，每一条都会记进「设备」面板的操作记录。蓝牙断开后机器可能仍在加热，请在机器面板上确认。")
+                        Text("启动、停止、投豆、排豆和火力、风力的调节都是直接发给烘豆机的指令，每一条都会记进「设备」面板的操作记录。蓝牙断开后机器可能仍在加热，请在机器面板上确认。")
                             .font(Theme.text(13))
                             .foregroundStyle(Theme.fg2)
                             .padding(.vertical, 8)
@@ -57,6 +70,150 @@ struct SettingsSheet: View {
                 }
                 .padding(.horizontal, 24)
                 .padding(.bottom, 32)
+            }
+        }
+        .onAppear { syncParamsFromDevice() }
+        .onChange(of: central.telemetry) { _, _ in
+            if !paramsLoaded { syncParamsFromDevice() }
+        }
+    }
+
+    private func syncParamsFromDevice() {
+        guard let telemetry = central.telemetry, telemetry.paramP != nil else { return }
+        machineParams = MachineParams(from: telemetry)
+        paramsLoaded = true
+    }
+
+    // MARK: - 自动风力
+
+    private var autoWindSection: some View {
+        DisclosureSection("自动风力") {
+            VStack(alignment: .leading, spacing: 0) {
+                SettingRow(title: "启用自动风力", subtitle: "烘焙中低于触发豆温用起始风力，达到后切到目标风力") {
+                    Toggle("", isOn: $settings.autoWindEnabled)
+                        .labelsHidden()
+                        .tint(Theme.fg)
+                }
+                if settings.autoWindEnabled {
+                    Hairline()
+                    SettingRow(title: "触发豆温") {
+                        doubleStepper($settings.autoWindTriggerTemp, step: 5, range: 50...250, format: "%.0f ℃")
+                    }
+                    Hairline()
+                    SettingRow(title: "起始风力") {
+                        doubleStepper($settings.autoWindStartPower, step: 5, range: 0...100, format: "%.0f %%")
+                    }
+                    Hairline()
+                    SettingRow(title: "目标风力") {
+                        doubleStepper($settings.autoWindTargetPower, step: 5, range: 0...100, format: "%.0f %%")
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - 自动排豆
+
+    private var autoDropSection: some View {
+        DisclosureSection("自动排豆") {
+            VStack(alignment: .leading, spacing: 0) {
+                SettingRow(title: "启用自动排豆", subtitle: "达到触发豆温或触发时间时自动发送排豆指令（每锅一次）") {
+                    Toggle("", isOn: $settings.autoDropEnabled)
+                        .labelsHidden()
+                        .tint(Theme.fg)
+                }
+                if settings.autoDropEnabled {
+                    Hairline()
+                    SettingRow(title: "触发豆温", subtitle: "设为 0 表示不按温度触发") {
+                        doubleStepper($settings.autoDropTemp, step: 1, range: 0...250, format: "%.0f ℃")
+                    }
+                    Hairline()
+                    SettingRow(title: "触发时间", subtitle: "设为 00:00 表示不按时间触发") {
+                        intStepper($settings.autoDropSeconds, step: 30, range: 0...1800) { value in
+                            value == 0 ? "关闭" : Format.clock(value)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - 机器参数（PID 与保护）
+
+    private var machineParamsSection: some View {
+        DisclosureSection("机器参数（PID 与保护）") {
+            VStack(alignment: .leading, spacing: 0) {
+                if !isReady {
+                    Caption(text: "连接烘豆机后自动读取当前参数，修改后点下方按钮写入设备。")
+                        .padding(.vertical, 6)
+                }
+                SettingRow(title: "PID 比例 P", subtitle: "寄存器 R21（默认 6）") {
+                    intStepper($machineParams.paramP, step: 1, range: 0...100) { "\($0)" }
+                }
+                Hairline()
+                SettingRow(title: "PID 积分 I", subtitle: "寄存器 R22（默认 1）") {
+                    intStepper($machineParams.paramI, step: 1, range: 0...100) { "\($0)" }
+                }
+                Hairline()
+                SettingRow(title: "PID 微分 D", subtitle: "寄存器 R23（默认 8）") {
+                    intStepper($machineParams.paramD, step: 1, range: 0...100) { "\($0)" }
+                }
+                Hairline()
+                SettingRow(title: "PID 周期", subtitle: "寄存器 R20（默认 1000 ms）") {
+                    intStepper($machineParams.pidCycle, step: 100, range: 100...10000) { "\($0) ms" }
+                }
+                Hairline()
+                SettingRow(title: "风延迟", subtitle: "寄存器 R24") {
+                    intStepper($machineParams.windDelay, step: 1, range: 0...100) { "\($0)" }
+                }
+                Hairline()
+                SettingRow(title: "最低风力", subtitle: "寄存器 R28（默认 45 %）") {
+                    doubleStepper($machineParams.minWindPower, step: 5, range: 0...100, format: "%.0f %%")
+                }
+                Hairline()
+                SettingRow(title: "热端功率上限", subtitle: "寄存器 R29（默认 100 %，需较新固件）") {
+                    doubleStepper($machineParams.hotPowerLimit, step: 5, range: 0...100, format: "%.0f %%")
+                }
+                HStack(spacing: 10) {
+                    CapsuleButton("从设备读取", enabled: isReady) {
+                        paramsLoaded = false
+                        syncParamsFromDevice()
+                    }
+                    CapsuleButton("写入烘豆机", style: .primary, enabled: isReady) {
+                        central.writeMachineParams(machineParams)
+                    }
+                }
+                .padding(.top, 12)
+            }
+        }
+    }
+
+    private func doubleStepper(_ binding: Binding<Double>, step: Double, range: ClosedRange<Double>, format: String) -> some View {
+        HStack(spacing: 8) {
+            stepButton("minus", enabled: binding.wrappedValue > range.lowerBound) {
+                binding.wrappedValue = max(range.lowerBound, binding.wrappedValue - step)
+            }
+            Text(String(format: format, binding.wrappedValue))
+                .font(Theme.number(13, .medium))
+                .foregroundStyle(Theme.fg)
+                .frame(width: 64)
+            stepButton("plus", enabled: binding.wrappedValue < range.upperBound) {
+                binding.wrappedValue = min(range.upperBound, binding.wrappedValue + step)
+            }
+        }
+    }
+
+    private func intStepper(_ binding: Binding<Int>, step: Int, range: ClosedRange<Int>, label: (Int) -> String) -> some View {
+        HStack(spacing: 8) {
+            stepButton("minus", enabled: binding.wrappedValue > range.lowerBound) {
+                binding.wrappedValue = max(range.lowerBound, binding.wrappedValue - step)
+            }
+            Text(label(binding.wrappedValue))
+                .font(Theme.number(13, .medium))
+                .foregroundStyle(Theme.fg)
+                .frame(width: 64)
+            stepButton("plus", enabled: binding.wrappedValue < range.upperBound) {
+                binding.wrappedValue = min(range.upperBound, binding.wrappedValue + step)
             }
         }
     }

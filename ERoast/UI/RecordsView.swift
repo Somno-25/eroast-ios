@@ -150,6 +150,7 @@ struct RoastDetailView: View {
     @State private var exportURLs: [ExportFormat: URL] = [:]
     @State private var confirmDelete = false
     @State private var curveMessage: String?
+    @State private var saveTask: Task<Void, Never>?
 
     var body: some View {
         Group {
@@ -179,12 +180,28 @@ struct RoastDetailView: View {
         }
         .task {
             guard record == nil else { return }
-            record = roasts.item(with: recordID)
+            if let loaded = roasts.item(with: recordID) {
+                record = loaded
+                exportURLs = exportLinks(for: loaded)
+            }
         }
         .onChange(of: record) { _, newRecord in
             guard let newRecord, roasts.item(with: recordID) != nil else { return }
-            roasts.upsert(newRecord)
-            exportURLs = exportLinks(for: newRecord)
+            // 防抖 400 ms，避免输入豆名/备注时每次按键都重写整份 JSON 和导出文件
+            saveTask?.cancel()
+            saveTask = Task {
+                try? await Task.sleep(for: .milliseconds(400))
+                guard !Task.isCancelled else { return }
+                roasts.upsert(newRecord)
+                exportURLs = exportLinks(for: newRecord)
+            }
+        }
+        .onDisappear {
+            saveTask?.cancel()
+            saveTask = nil
+            if let current = record, roasts.item(with: recordID) != nil {
+                roasts.upsert(current)
+            }
         }
     }
 

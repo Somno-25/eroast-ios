@@ -50,6 +50,27 @@ struct ControlFeedback: Equatable {
     let text: String
 }
 
+/// 可读写到烘豆机的运行参数（R20–R24、R28–R29）。
+struct MachineParams: Equatable {
+    var pidCycle: Int       // ms, 1–10000
+    var paramP: Int         // 0–100
+    var paramI: Int         // 0–100
+    var paramD: Int         // 0–100
+    var windDelay: Int      // 0–10000
+    var minWindPower: Double    // %, 0–100
+    var hotPowerLimit: Double   // %, 0–100
+
+    init(from telemetry: Telemetry?) {
+        pidCycle = telemetry?.pidCycle ?? 1000
+        paramP = telemetry?.paramP ?? 6
+        paramI = telemetry?.paramI ?? 1
+        paramD = telemetry?.paramD ?? 8
+        windDelay = telemetry?.windDelay ?? 0
+        minWindPower = telemetry?.minWindPower ?? 45
+        hotPowerLimit = telemetry?.hotPowerLimit ?? 100
+    }
+}
+
 /// 蓝牙相关常量。放在类外，系统回调里也能直接用。
 enum ERoastConfig {
     /// 可能的服务 UUID：实机是 FFF 开头（写入特征 0000FFF3-…），官方代码的默认值里还出现过 FFE0
@@ -144,11 +165,13 @@ final class ERoastCentral: NSObject, ObservableObject {
     private var notifyChar: CBCharacteristic?
     private var parser = ModbusStreamParser()
     private var rorTracker = RoRTracker()
+    private var automation = RoastAutomation()
 
     private var wantsConnection = false
     private var autoScan = false
     private var reconnectAttempts = 0
     private var pollTask: Task<Void, Never>?
+    private var heartbeatTask: Task<Void, Never>?
     private var readTimeoutTask: Task<Void, Never>?
     private var writeTimeoutTask: Task<Void, Never>?
     private var scanTimeoutTask: Task<Void, Never>?
@@ -486,6 +509,7 @@ final class ERoastCentral: NSObject, ObservableObject {
         recordStartedAt = Date().addingTimeInterval(-Double(max(0, second)))
         events = []
         recordID = UUID()
+        automation.reset()
         if recordCurveID == nil { recordCurveID = followCurveID ?? selectedCurve?.id }
     }
 
@@ -527,6 +551,7 @@ final class ERoastCentral: NSObject, ObservableObject {
         events = []
         samples = []
         rorTracker = RoRTracker()
+        automation.reset()
         ror = nil
     }
 
@@ -645,6 +670,25 @@ final class ERoastCentral: NSObject, ObservableObject {
                 throw error
             }
             return "地址\(address)=\(raw)"
+        }
+    }
+
+    /// 把 PID 与保护参数写入烘豆机（逐条 FC06，与官方 app 一致）。
+    func writeMachineParams(_ params: MachineParams) {
+        let items: [(Int, Int)] = [
+            (RegisterMap.Address.pidCycle, min(10_000, max(1, params.pidCycle))),
+            (RegisterMap.Address.paramP, min(100, max(0, params.paramP))),
+            (RegisterMap.Address.paramI, min(100, max(0, params.paramI))),
+            (RegisterMap.Address.paramD, min(100, max(0, params.paramD))),
+            (RegisterMap.Address.windDelay, min(10_000, max(0, params.windDelay))),
+            (RegisterMap.Address.minWindPower, Int((min(100, max(0, params.minWindPower)) * 10).rounded())),
+            (RegisterMap.Address.hotPowerLimit, Int((min(100, max(0, params.hotPowerLimit)) * 10).rounded())),
+        ]
+        performControl("写入机器参数") {
+            for (address, value) in items {
+                try await self.writeRegister(address: address, value: value)
+            }
+            return "P=\(params.paramP) I=\(params.paramI) D=\(params.paramD) 周期=\(params.pidCycle)ms"
         }
     }
 
@@ -844,6 +888,7 @@ final class ERoastCentral: NSObject, ObservableObject {
 
     private func startPolling() {
         stopPolling()
+        let connectedAt = Date()
         pollTask = Task { @MainActor [weak self] in
             guard let self else { return }
             // 按批轮流读。读到哪一批就记到哪一批：中间插进控制指令时，下一轮从下一批接着读
@@ -862,6 +907,20 @@ final class ERoastCentral: NSObject, ObservableObject {
                 }
                 index = (index + 1) % RegisterMap.batches.count
                 await self.pause(index == 0 ? RegisterMap.cycleGap : RegisterMap.batchGap)
+            }
+        }
+        // 心跳检测（与官方 app 一致）：每 5 秒检查一次，超过 20 秒没有收到任何通知就断开并按设置重连
+        heartbeatTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(5))
+                guard !Task.isCancelled, let self, case .ready = self.link else { return }
+                let latest = self.lastDataAt ?? connectedAt
+                if Date().timeIntervalSince(latest) >= 20, let peripheral = self.peripheral {
+                    self.appendLog("超过 20 秒没有收到烘豆机数据，断开连接")
+                    self.central?.cancelPeripheralConnection(peripheral)
+                    self.handleDisconnect(peripheral, error: ClientError.timeout)
+                    return
+                }
             }
         }
     }
@@ -887,6 +946,8 @@ final class ERoastCentral: NSObject, ObservableObject {
     private func stopPolling() {
         pollTask?.cancel()
         pollTask = nil
+        heartbeatTask?.cancel()
+        heartbeatTask = nil
         readTimeoutTask?.cancel()
         readTimeoutTask = nil
         writeTimeoutTask?.cancel()
@@ -1126,6 +1187,30 @@ final class ERoastCentral: NSObject, ObservableObject {
             rorTracker.add(second: second, beanTemp: beanTemp)
             if followState == .active, second > 0 {
                 sendTarget(second)
+            }
+            if Demo.screen == nil, isRecording, second > 0 {
+                if let windRaw = automation.evaluateAutoWind(
+                    config: settings.autoWindConfig,
+                    second: second,
+                    beanTemp: beanTemp,
+                    currentWindRaw: registers[RegisterMap.Address.windPower]
+                ) {
+                    let percent = Double(windRaw) / 10
+                    appendLog(String(format: "自动风力：调到 %.1f %%", percent))
+                    Task { @MainActor [weak self] in
+                        try? await self?.writeRegister(address: RegisterMap.Address.windPower, value: windRaw)
+                    }
+                }
+                if recordingConfirmed,
+                   let reason = automation.evaluateAutoDrop(
+                    config: settings.autoDropConfig,
+                    second: second,
+                    beanTemp: beanTemp,
+                    alreadyDropped: events.contains(where: { $0.kind == .drop })
+                   ) {
+                    appendLog("自动排豆：\(reason.description)")
+                    dropBeans()
+                }
             }
             if isRecording {
                 if !recordingConfirmed, samples.count > 30,

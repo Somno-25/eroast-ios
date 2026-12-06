@@ -10,6 +10,13 @@ final class AppSettings: ObservableObject {
         static let showsTargetLine = "showsTargetLine"
         static let autoReconnect = "autoReconnect"
         static let lastBeanName = "lastBeanName"
+        static let autoWindEnabled = "autoWindEnabled"
+        static let autoWindTriggerTemp = "autoWindTriggerTemp"
+        static let autoWindStartPower = "autoWindStartPower"
+        static let autoWindTargetPower = "autoWindTargetPower"
+        static let autoDropEnabled = "autoDropEnabled"
+        static let autoDropSeconds = "autoDropSeconds"
+        static let autoDropTemp = "autoDropTemp"
     }
 
     /** 上次保存时填的豆名，保存下一锅时先填上 */
@@ -33,6 +40,48 @@ final class AppSettings: ObservableObject {
         didSet { defaults.set(autoReconnect, forKey: Key.autoReconnect) }
     }
 
+    /** 自动风力：低于触发豆温用起始风力，达到后切到目标风力 */
+    @Published var autoWindEnabled: Bool {
+        didSet { defaults.set(autoWindEnabled, forKey: Key.autoWindEnabled) }
+    }
+    @Published var autoWindTriggerTemp: Double {
+        didSet { defaults.set(autoWindTriggerTemp, forKey: Key.autoWindTriggerTemp) }
+    }
+    @Published var autoWindStartPower: Double {
+        didSet { defaults.set(autoWindStartPower, forKey: Key.autoWindStartPower) }
+    }
+    @Published var autoWindTargetPower: Double {
+        didSet { defaults.set(autoWindTargetPower, forKey: Key.autoWindTargetPower) }
+    }
+
+    /** 自动排豆：达到触发时间或触发豆温时自动发排豆指令 */
+    @Published var autoDropEnabled: Bool {
+        didSet { defaults.set(autoDropEnabled, forKey: Key.autoDropEnabled) }
+    }
+    @Published var autoDropSeconds: Int {
+        didSet { defaults.set(autoDropSeconds, forKey: Key.autoDropSeconds) }
+    }
+    @Published var autoDropTemp: Double {
+        didSet { defaults.set(autoDropTemp, forKey: Key.autoDropTemp) }
+    }
+
+    var autoWindConfig: RoastAutomation.AutoWindConfig {
+        RoastAutomation.AutoWindConfig(
+            enabled: autoWindEnabled,
+            triggerTemp: autoWindTriggerTemp,
+            startPower: autoWindStartPower,
+            targetPower: autoWindTargetPower
+        )
+    }
+
+    var autoDropConfig: RoastAutomation.AutoDropConfig {
+        RoastAutomation.AutoDropConfig(
+            enabled: autoDropEnabled,
+            triggerSeconds: autoDropSeconds,
+            triggerTemp: autoDropTemp
+        )
+    }
+
     private let defaults: UserDefaults
 
     private init(defaults: UserDefaults = .standard) {
@@ -40,5 +89,12 @@ final class AppSettings: ObservableObject {
         temperatureOffset = defaults.double(forKey: Key.temperatureOffset)
         showsTargetLine = defaults.object(forKey: Key.showsTargetLine) as? Bool ?? true
         autoReconnect = defaults.object(forKey: Key.autoReconnect) as? Bool ?? true
+        autoWindEnabled = defaults.object(forKey: Key.autoWindEnabled) as? Bool ?? false
+        autoWindTriggerTemp = defaults.object(forKey: Key.autoWindTriggerTemp) as? Double ?? 150
+        autoWindStartPower = defaults.object(forKey: Key.autoWindStartPower) as? Double ?? 60
+        autoWindTargetPower = defaults.object(forKey: Key.autoWindTargetPower) as? Double ?? 80
+        autoDropEnabled = defaults.object(forKey: Key.autoDropEnabled) as? Bool ?? false
+        autoDropSeconds = defaults.object(forKey: Key.autoDropSeconds) as? Int ?? 0
+        autoDropTemp = defaults.object(forKey: Key.autoDropTemp) as? Double ?? 210
     }
 }
