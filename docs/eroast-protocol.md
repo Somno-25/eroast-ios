@@ -125,7 +125,7 @@ batchInterval = 200 ms（批与批之间），最后一批后 300 ms  → 一轮
 
 ## 10. 待真机验证清单
 
-1. 实机完整的服务与特征列表（已知广播名 `E-Meter230 BLE`、写入特征 `0000FFF3-…`；服务 UUID 与通知特征待记录）。
+1. ~~实机完整的服务与特征列表~~ 已记录（2026-12-06，烘豆 app 0.3.5 的操作记录）：广播名 `E-Meter230 BLE`，广播服务 `FFF0`；服务 `FFF0`；特征 `FFF1`（writeNoResponse + notify）、`FFF2`（notify）、`FFF3`（writeNoResponse）。官方小程序写的是 `FFF3`；烘豆 app 按「第一个可写特征」写的是 `FFF1`，并在 `FFF1` 上收通知，轮询读取在实机上正常，说明 `FFF1` 的写入也能到达机器。写入控制指令（曲线跟随）尚未在实机上验证。
 2. FFE1 的属性组合（是否同时支持 write + notify，是否支持 writeWithoutResponse），以及 iOS 协商到的 MTU。
 3. R0–R29 在新固件上的实际读值，特别是 R13/R14 的读值是否有状态含义。
 4. 排豆（`R14 = 2`）后设备的风机/冷却行为。
