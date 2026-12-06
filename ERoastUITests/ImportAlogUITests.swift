@@ -27,6 +27,16 @@ final class ImportAlogUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 1)
         browse.tap()
 
+        // 进「我的 iPhone」
+        for name in ["On My iPhone", "我的 iPhone"] {
+            let item = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", name)).firstMatch
+            if item.waitForExistence(timeout: 10) {
+                print("TAP 「\(name)」 enabled=\(item.isEnabled) hittable=\(item.isHittable)")
+                item.tap()
+                break
+            }
+        }
+
         // 「我的 iPhone」里的测试文件；没出现就再进一次
         let file = app.descendants(matching: .any)
             .matching(NSPredicate(format: "label CONTAINS %@", "uitest.alog"))
