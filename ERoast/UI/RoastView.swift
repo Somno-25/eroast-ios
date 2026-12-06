@@ -132,7 +132,8 @@ struct RoastView: View {
     // MARK: - 曲线
 
     private var chartSection: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 12) {
+            curveRow
             RoastChart(samples: central.samples,
                        showsTarget: settings.showsTargetLine && central.selectedCurve == nil,
                        curve: central.selectedCurve,
@@ -142,7 +143,6 @@ struct RoastView: View {
             if central.isRecording {
                 recordingBar
             }
-            curveRow
         }
     }
 
@@ -232,32 +232,30 @@ struct RoastView: View {
         return "数据 \(Int(age)) 秒前"
     }
 
-    /// 选中的目标曲线，点一下进入曲线面板（导入、选择）。
+    /// 选中的目标曲线，紧凑单行放在曲线图上方，永不被底部控制区挡住。
     private var curveRow: some View {
         Button {
             showCurves = true
         } label: {
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 Image(systemName: "point.tapped.down.curvepath")
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(Theme.fg2)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(central.followState == .active ? "目标曲线 · 跟随中" : "目标曲线")
-                        .font(Theme.text(11))
-                        .foregroundStyle(central.followState == .active ? Theme.accent : Theme.fg3)
-                    Text(central.selectedCurve.map { "\($0.name) · \($0.durationSeconds / 60) 分 \($0.durationSeconds % 60) 秒" } ?? "导入 Artisan 曲线，或用一锅的记录生成")
-                        .font(Theme.text(13, .medium))
-                        .foregroundStyle(Theme.fg)
-                        .lineLimit(1)
-                }
-                Spacer()
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(central.followState == .active ? Theme.accent : Theme.fg2)
+                Text(central.followState == .active ? "跟随中" : "目标曲线")
+                    .font(Theme.text(12))
+                    .foregroundStyle(central.followState == .active ? Theme.accent : Theme.fg3)
+                Text(central.selectedCurve.map { "\($0.name) · \(Format.clock($0.durationSeconds))" } ?? "选择或导入 .alog")
+                    .font(Theme.text(13, .medium))
+                    .foregroundStyle(Theme.fg)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 12, weight: .medium))
+                    .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(Theme.fg3)
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 11)
-            .background(RoundedRectangle(cornerRadius: Theme.corner, style: .continuous).fill(Theme.fill.opacity(0.5)))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(RoundedRectangle(cornerRadius: Theme.corner, style: .continuous).fill(Theme.fill.opacity(0.6)))
             .contentShape(Rectangle())
         }
         .buttonStyle(PressFeedback())
@@ -381,17 +379,15 @@ struct RoastView: View {
     private var record: RoastRecord { central.liveRecord }
 
     private var recordingBar: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            // 按钮按内容宽度排，放不下就换行
-            WrapLayout(spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
+            // 固定 5 列等宽单行：标记任何事件后按钮位置与宽度都不变，不再奇怪重排
+            HStack(spacing: 6) {
                 ForEach(Self.quickEvents) { kind in
                     eventChip(kind)
                 }
             }
             developmentLine
         }
-        .padding(14)
-        .background(RoundedRectangle(cornerRadius: Theme.corner, style: .continuous).fill(Theme.fill.opacity(0.5)))
     }
 
     /// 同一种事件只记一次：标过的按钮显示时刻，再点一下取消。
@@ -400,35 +396,41 @@ struct RoastView: View {
         return Button {
             central.markEvent(kind)
         } label: {
-            Text(event.map { "\(kind.label) \(Format.clock($0.second))" } ?? kind.label)
-                .font(Theme.text(12, event != nil ? .medium : .regular))
-                .foregroundStyle(event != nil ? Theme.bg : Theme.fg2)
-                .lineLimit(1)
-                .padding(.horizontal, 12)
-                .frame(height: 30)
-                .background(Capsule().fill(event != nil ? Theme.fg : Theme.fill))
-                .contentShape(Capsule())
+            VStack(spacing: 2) {
+                Text(kind.label)
+                    .font(Theme.text(12, event != nil ? .semibold : .medium))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                Text(event.map { Format.clock($0.second) } ?? "--:--")
+                    .font(Theme.number(10))
+                    .opacity(event != nil ? 0.9 : 0.45)
+            }
+            .foregroundStyle(event != nil ? Theme.bg : Theme.fg2)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 7)
+            .background(RoundedRectangle(cornerRadius: Theme.corner, style: .continuous).fill(event != nil ? Theme.fg : Theme.fill))
+            .contentShape(Rectangle())
         }
         .buttonStyle(PressFeedback())
         .disabled(!isReady)
         .opacity(isReady ? 1 : 0.5)
     }
 
-    /// 一爆之后显示发展时间和发展率
+    /// 一爆之后显示发展时间与发展率
     @ViewBuilder
     private var developmentLine: some View {
         if let firstCrack = record.firstCrack {
-            HStack(spacing: 14) {
+            HStack(spacing: 12) {
                 Text("一爆 \(Format.clock(firstCrack.second)) · \(Format.temp(firstCrack.beanTemp)) ℃")
                 if let development = record.developmentSeconds {
                     Text("发展 \(Format.clock(development))")
                 }
                 if let percent = record.developmentPercent {
-                    Text(String(format: "占比 %.0f %%", percent))
+                    Text(String(format: "发展率 %.1f %%", percent))
                 }
                 Spacer()
             }
-            .font(Theme.text(12))
+            .font(Theme.number(12))
             .foregroundStyle(Theme.fg2)
         }
     }
@@ -450,8 +452,12 @@ private struct PowerField: View {
         value.map { String(format: "%.1f %%", $0) } ?? "--"
     }
 
+    private var placeholder: String {
+        value.map { String(format: "%.1f", $0) } ?? "0–100"
+    }
+
     var body: some View {
-        TextField("0–100", text: $text)
+        TextField(placeholder, text: $text)
             .keyboardType(.decimalPad)
             .focused(focusedAddress, equals: address)
             .multilineTextAlignment(.trailing)
@@ -461,8 +467,8 @@ private struct PowerField: View {
             .onSubmit(commit)
             .onChange(of: isFocused) { _, focused in
                 if focused {
-                    // 开始输入时只留数字
-                    text = value.map { String(format: "%.1f", $0) } ?? ""
+                    // 点击即清空直接输入新值，原值作为占位提示显示；不输入直接完成则保持原值不变
+                    text = ""
                 } else {
                     commit()
                 }

@@ -68,6 +68,7 @@ struct ImportedAlog {
     var title: String
     var beans: String
     var beanTemperatures: [Double]
+    var markers: [RoastCurve.Marker] = []
 }
 
 /// 读取 Artisan 的 .alog 文件。新版 Artisan 写的是 JSON；旧版和部分工具写的是 Python 字典，
@@ -123,11 +124,56 @@ enum AlogReader {
             }
         }
 
+        // 解析 .alog 自带的事件标记（脱水 / 一爆 / 一爆末 / 二爆 / 出豆）
+        let rawSeconds: [Double] = (object["timex"] as? [Any])?.compactMap { ($0 as? NSNumber)?.doubleValue } ?? []
+        let markers = extractMarkers(from: object, timex: rawSeconds, maxSecond: max(0, temperatures.count - 1))
+
         return ImportedAlog(
             title: object["title"] as? String ?? "",
             beans: object["beans"] as? String ?? "",
-            beanTemperatures: temperatures
+            beanTemperatures: temperatures,
+            markers: markers
         )
+    }
+
+    /// 优先从 computed（DRY_time / FCs_time / FCe_time / SCs_time / DROP_time）读取，
+    /// 缺失时再从 Artisan 标准 timeindex 数组（[CHARGE, DRY, FCs, FCe, SCs, SCe, DROP, COOL]）回退读取。
+    private static func extractMarkers(from object: [String: Any], timex: [Double], maxSecond: Int) -> [RoastCurve.Marker] {
+        let computed = object["computed"] as? [String: Any]
+        let timeindex = (object["timeindex"] as? [Any])?.compactMap { ($0 as? NSNumber)?.intValue } ?? []
+
+        func numberValue(_ key: String) -> Int? {
+            if let num = computed?[key] as? NSNumber { return Int(num.doubleValue.rounded()) }
+            if let num = object[key] as? NSNumber { return Int(num.doubleValue.rounded()) }
+            return nil
+        }
+
+        func secondFromTimeindex(_ slot: Int) -> Int? {
+            guard slot < timeindex.count else { return nil }
+            let idx = timeindex[slot]
+            guard idx > 0 else { return nil }
+            if idx < timex.count {
+                return Int(timex[idx].rounded())
+            }
+            return idx
+        }
+
+        let specs: [(key: String, slot: Int, label: String)] = [
+            ("DRY_time", 1, "脱水"),
+            ("FCs_time", 2, "一爆"),
+            ("FCe_time", 3, "一爆末"),
+            ("SCs_time", 4, "二爆"),
+            ("DROP_time", 6, "出豆"),
+        ]
+
+        var result: [RoastCurve.Marker] = []
+        for spec in specs {
+            if let sec = numberValue(spec.key) ?? secondFromTimeindex(spec.slot),
+               sec > 0, (maxSecond == 0 || sec <= maxSecond) {
+                result.append(RoastCurve.Marker(second: sec, label: spec.label))
+            }
+        }
+        return result.sorted { $0.second < $1.second }
     }
 
     private static func interpolate(_ xs: [Double], _ ys: [Double], at x: Double) -> Double {

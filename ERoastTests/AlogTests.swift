@@ -26,6 +26,8 @@ final class AlogTests: XCTestCase {
         XCTAssertEqual(imported.beanTemperatures.count, 121)
         XCTAssertEqual(imported.beanTemperatures.first ?? 0, 80, accuracy: 0.001)
         XCTAssertEqual(imported.beanTemperatures.last ?? 0, 200, accuracy: 0.001)
+        XCTAssertEqual(imported.markers.map(\.label), ["一爆", "出豆"])
+        XCTAssertEqual(imported.markers.map(\.second), [90, 120])
 
         let object = try XCTUnwrap(AlogReader.parse(String(decoding: data, as: UTF8.self)) as? [String: Any])
         XCTAssertEqual(object["specialevents"] as? [Int], [90, 120])
@@ -64,6 +66,16 @@ final class AlogTests: XCTestCase {
         let imported = try AlogReader.read(text)
         XCTAssertEqual(imported.beanTemperatures.count, 5)
         XCTAssertEqual(imported.beanTemperatures, [100, 105, 110, 115, 120])
+    }
+
+    func testReadsMarkersFromTimeindex() throws {
+        let text = """
+        {"beans": "水洗耶加", "timex": [0, 60, 180, 420, 500], "temp2": [120, 130, 160, 195, 205],
+         "timeindex": [0, 2, 3, 0, 0, 0, 4, 0]}
+        """
+        let imported = try AlogReader.read(text)
+        XCTAssertEqual(imported.markers.map(\.label), ["脱水", "一爆", "出豆"])
+        XCTAssertEqual(imported.markers.map(\.second), [180, 420, 500])
     }
 
     func testReportsUnusableFiles() {

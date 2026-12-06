@@ -92,7 +92,7 @@ struct RecordsView: View {
                     tag("一爆 \(Format.clock(firstCrack.second))")
                 }
                 if let percent = record.developmentPercent {
-                    tag(String(format: "发展 %.0f%%", percent))
+                    tag(String(format: "发展率 %.1f%%", percent))
                 }
                 if let loss = record.weightLossPercent {
                     tag(String(format: "失重 %.1f%%", loss))
@@ -139,6 +139,8 @@ struct RoastDetailView: View {
     @State private var syncMessage: String?
     @State private var isSyncing = false
     @State private var copiedForGemini = false
+    @State private var weightInText = ""
+    @State private var weightOutText = ""
 
     var body: some View {
         Group {
@@ -170,6 +172,8 @@ struct RoastDetailView: View {
             guard record == nil else { return }
             if let loaded = roasts.item(with: recordID) {
                 record = loaded
+                weightInText = Self.formatWeight(loaded.weightInGrams)
+                weightOutText = Self.formatWeight(loaded.weightOutGrams)
                 exportURLs = exportLinks(for: loaded)
             }
         }
@@ -273,18 +277,30 @@ struct RoastDetailView: View {
             Hairline()
             fieldRow("生豆重量") {
                 HStack(spacing: 4) {
-                    TextField("—", value: weightGrams, format: .number)
+                    TextField("—", text: $weightInText)
                         .keyboardType(.decimalPad)
                         .multilineTextAlignment(.trailing)
+                        .onChange(of: weightInText) { _, newText in
+                            let parsed = Self.parseWeight(newText)
+                            if record.weightInGrams != parsed {
+                                update { $0.weightInGrams = parsed }
+                            }
+                        }
                     Text("克").foregroundStyle(Theme.fg3)
                 }
             }
             Hairline()
             fieldRow("熟豆重量") {
                 HStack(spacing: 4) {
-                    TextField("—", value: weightOutGrams, format: .number)
+                    TextField("—", text: $weightOutText)
                         .keyboardType(.decimalPad)
                         .multilineTextAlignment(.trailing)
+                        .onChange(of: weightOutText) { _, newText in
+                            let parsed = Self.parseWeight(newText)
+                            if record.weightOutGrams != parsed {
+                                update { $0.weightOutGrams = parsed }
+                            }
+                        }
                     Text("克").foregroundStyle(Theme.fg3)
                 }
             }
@@ -324,18 +340,16 @@ struct RoastDetailView: View {
         )
     }
 
-    private var weightGrams: Binding<Double?> {
-        Binding(
-            get: { record?.weightInGrams },
-            set: { value in update { $0.weightInGrams = value } }
-        )
+    private static func formatWeight(_ value: Double?) -> String {
+        guard let value else { return "" }
+        return value == value.rounded() ? String(Int(value)) : String(format: "%.1f", value)
     }
 
-    private var weightOutGrams: Binding<Double?> {
-        Binding(
-            get: { record?.weightOutGrams },
-            set: { value in update { $0.weightOutGrams = value } }
-        )
+    private static func parseWeight(_ text: String) -> Double? {
+        let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: ",", with: ".")
+        guard !cleaned.isEmpty, let value = Double(cleaned), value >= 0 else { return nil }
+        return (value * 10).rounded() / 10
     }
 
     private var note: Binding<String> {

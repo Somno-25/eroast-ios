@@ -162,7 +162,10 @@ final class CurveStore: ObservableObject {
         let fallback = (suggestedName as NSString).deletingPathExtension
         let name = !imported.beans.isEmpty ? imported.beans
             : (!imported.title.isEmpty ? imported.title : fallback)
-        let curve = RoastCurve(name: name, beanName: imported.beans, temperatures: imported.beanTemperatures)
+        let curve = RoastCurve(name: name,
+                               beanName: imported.beans,
+                               temperatures: imported.beanTemperatures,
+                               markers: imported.markers)
         upsert(curve)
         return curve
     }
