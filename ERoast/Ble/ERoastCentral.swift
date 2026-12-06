@@ -475,10 +475,18 @@ final class ERoastCentral: NSObject, ObservableObject {
     func startFollowing() -> Bool {
         guard settings.allowsControl, case .ready = link,
               let curve = selectedCurve, curve.durationSeconds > 0 else { return false }
+        // 计时已经超过曲线长度时不开始（多半是上一锅的计时没清零），
+        // 否则一开就取不到目标温度，会立刻显示「曲线已走完」
+        if let second = telemetry?.seconds, second >= curve.durationSeconds {
+            let message = "烘豆机的计时是 \(Format.clock(second))，已经超过这条曲线的长度 \(Format.clock(curve.durationSeconds))。请先在机器上把计时清零，再点「开始跟随」。"
+            followState = .interrupted(message)
+            appendLog(message)
+            return false
+        }
+        appendLog("开始跟随「\(curve.name)」：当前计时 \(Format.clock(telemetry?.seconds ?? 0))，曲线长度 \(Format.clock(curve.durationSeconds))，共 \(curve.temperatures.count) 个点")
         followCurveID = curve.id
         consecutiveWriteFailures = 0
         followState = .active
-        appendLog("开始跟随「\(curve.name)」，打开 PID")
         sendControl(.pidOn)
         if let second = telemetry?.seconds, second > 0 {
             sendTarget(second)
