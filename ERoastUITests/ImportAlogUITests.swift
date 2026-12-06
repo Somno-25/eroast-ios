@@ -32,7 +32,7 @@ final class ImportAlogUITests: XCTestCase {
             .matching(NSPredicate(format: "label CONTAINS %@", "uitest.alog"))
             .firstMatch
         var attempts = 0
-        while !file.waitForExistence(timeout: 8), attempts < 3 {
+        while !file.waitForExistence(timeout: 8) && attempts < 3 {
             attempts += 1
             print("RETRY 第 \(attempts) 次进入「我的 iPhone」")
             for name in ["On My iPhone", "我的 iPhone"] {
