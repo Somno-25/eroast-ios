@@ -467,13 +467,109 @@ final class ERoastCentral: NSObject, ObservableObject {
         }
     }
 
+    // MARK: - 机器控制
+
+    /// 刚发出去、机器还没回报的新值（寄存器地址 → 原始值）。连点几下时在此基础上继续加减。
+    private var commandValues: [Int: Int] = [:]
+
+    private var canControl: Bool {
+        // 演示模式只看界面，不写任何东西
+        Demo.screen == nil && { if case .ready = link { return true }; return false }()
+    }
+
+    /// 界面上显示的火力/风力原始值（×0.1 %）：优先用刚发出的新值
+    func commandedValue(at address: Int) -> Int? {
+        commandValues[address] ?? registers[address].map(Int.init)
+    }
+
+    /// 启动烘焙。与官方 app 一致：先写当前风力，再写「启动」（R13=1）。
+    func startRoasting() {
+        guard canControl else { return }
+        Task { @MainActor in
+            do {
+                var detail = ""
+                if let wind = registers[RegisterMap.Address.windPower] {
+                    try await writeRegister(address: RegisterMap.Address.windPower, value: Int(wind))
+                    detail = "地址12=\(wind), "
+                }
+                try await writeRegister(address: RegisterMap.Address.startRoast, value: 1)
+                note("启动烘焙成功：\(detail)地址13=1")
+            } catch {
+                note("启动烘焙失败：\(error.localizedDescription)")
+            }
+        }
+    }
+
+    /// 投豆。与官方 app 一致：先写当前风力，把计时清零（R2=0）；
+    /// 选中了目标曲线时再打开 PID，并从这一锅开始跟随。
+    func charge() {
+        guard canControl else { return }
+        let curve = selectedCurve
+        Task { @MainActor in
+            do {
+                if let wind = registers[RegisterMap.Address.windPower] {
+                    try await writeRegister(address: RegisterMap.Address.windPower, value: Int(wind))
+                }
+                try await writeRegister(address: RegisterMap.Address.roastTime, value: 0)
+                if let curve {
+                    try await writeRegister(address: RegisterMap.Address.pid, value: 1)
+                    followCurveID = curve.id
+                    consecutiveWriteFailures = 0
+                    followState = .active
+                    note("投豆成功：计时清零，打开 PID，开始跟随「\(curve.name)」")
+                } else {
+                    note("投豆成功：计时清零（没有选择曲线，没有打开 PID）")
+                }
+            } catch {
+                note("投豆失败：\(error.localizedDescription)")
+            }
+        }
+    }
+
+    /// 停止。与官方 app 一致：写「停止」（R14=1），再关闭 PID（R15=0）。
+    func stopRoasting() {
+        guard canControl else { return }
+        if followState == .active { followState = .idle }
+        Task { @MainActor in
+            do {
+                try await writeRegister(address: RegisterMap.Address.stopOrDrop, value: 1)
+                try await writeRegister(address: RegisterMap.Address.pid, value: 0)
+                note("停止成功：地址14=1，地址15=0")
+            } catch {
+                note("停止失败：\(error.localizedDescription)。请在机器面板上确认已经停止")
+            }
+        }
+    }
+
+    /// 调节火力（每次 5 %）或风力（每次 1 %）。范围 0–100 %，与官方 app 一致。
+    func adjust(_ address: Int, name: String, byTenths delta: Int) {
+        guard canControl else { return }
+        let base = commandedValue(at: address)
+        guard let base else { return }
+        let next = min(RegisterMap.powerLimit, max(0, base + delta))
+        if next == base {
+            note("\(name)已是 \(next / 10) %，没有变化")
+            return
+        }
+        commandValues[address] = next
+        Task { @MainActor in
+            do {
+                try await writeRegister(address: address, value: next)
+                note("\(name)设置成功：地址\(address)=\(next)")
+            } catch {
+                self.commandValues[address] = nil
+                note("\(name)设置失败：\(error.localizedDescription)")
+            }
+        }
+    }
+
     // MARK: - 曲线跟随
 
     /// 开始跟随选中的曲线：打开 PID，之后烘豆机计时每走一秒，就把那一秒的目标温度写给机器。
-    /// 需要先在设置里打开「允许发送指令」。返回 false 表示条件不满足，没有开始。
+    /// 返回 false 表示条件不满足，没有开始。
     @discardableResult
     func startFollowing() -> Bool {
-        guard settings.allowsControl, case .ready = link,
+        guard Demo.screen == nil, case .ready = link,
               let curve = selectedCurve, curve.durationSeconds > 0 else { return false }
         // 计时已经超过曲线长度时不开始（多半是上一锅的计时没清零），
         // 否则一开就取不到目标温度，会立刻显示「曲线已走完」
@@ -844,6 +940,10 @@ final class ERoastCentral: NSObject, ObservableObject {
     }
 
     private func consumeTelemetry() {
+        // 机器回报的值追上了刚发出的值，就不再显示那个临时值
+        for (address, value) in commandValues where registers[address] == UInt16(value) {
+            commandValues[address] = nil
+        }
         let telemetry = Telemetry(registers: registers, temperatureOffset: currentOffset)
         self.telemetry = telemetry
         guard let second = telemetry.seconds else { return }

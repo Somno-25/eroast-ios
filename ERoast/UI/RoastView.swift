@@ -35,6 +35,9 @@ struct RoastView: View {
                 readouts
                 if hasChart {
                     followBanner
+                    if isReady {
+                        controlCard
+                    }
                     // 标记按钮要随手能点到，放在曲线上面，不用滚动
                     if central.isRecording {
                         recordingBar
@@ -262,6 +265,68 @@ struct RoastView: View {
             Hairline()
             DataRow(label: "PID", value: telemetry?.pidEnabled == true ? "开" : "关")
         }
+    }
+
+    // MARK: - 控制
+
+    /// 启动烘焙、投豆、停止，以及火力、风力的加减。指令的顺序与官方 app 一致。
+    private var controlCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 10) {
+                CapsuleButton("启动烘焙") {
+                    central.startRoasting()
+                }
+                CapsuleButton("投豆", style: .primary) {
+                    central.charge()
+                }
+                CapsuleButton("停止", style: .danger) {
+                    central.stopRoasting()
+                }
+            }
+            HStack(alignment: .top, spacing: 20) {
+                powerControl("火力", address: RegisterMap.Address.firePower, stepTenths: 50)
+                powerControl("风力", address: RegisterMap.Address.windPower, stepTenths: 10)
+            }
+            Text("投豆会把计时清零；选中了目标曲线时，还会打开 PID 并开始跟随。火力每次加减 5 %，风力每次加减 1 %。")
+                .font(Theme.text(11))
+                .foregroundStyle(Theme.fg3)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: Theme.corner, style: .continuous).fill(Theme.fill.opacity(0.5)))
+    }
+
+    private func powerControl(_ name: String, address: Int, stepTenths: Int) -> some View {
+        let value = central.commandedValue(at: address).map { Double($0) / 10 }
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(name)
+                .font(Theme.text(12))
+                .foregroundStyle(Theme.fg3)
+            HStack(spacing: 10) {
+                stepButton("minus") {
+                    central.adjust(address, name: name, byTenths: -stepTenths)
+                }
+                Text(value.map { String(format: "%.1f %%", $0) } ?? "--")
+                    .font(Theme.number(15, .medium))
+                    .foregroundStyle(Theme.fg)
+                    .frame(maxWidth: .infinity)
+                stepButton("plus") {
+                    central.adjust(address, name: name, byTenths: stepTenths)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func stepButton(_ symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(Theme.fg)
+                .frame(width: 34, height: 34)
+                .background(Circle().fill(Theme.fill))
+        }
+        .buttonStyle(.plain)
     }
 
     // MARK: - 记录与事件

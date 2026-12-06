@@ -35,6 +35,9 @@ enum RegisterMap {
 
     static let registerCount = 30
 
+    /// 火力、风力寄存器的上限：×0.1 %，即 100.0 %（与官方 app 的 0–100 范围一致）
+    static let powerLimit = 1000
+
     /// 批与批之间、一轮结束后的间隔（纳秒）。官方为 200 ms / 300 ms。
     static let batchGap: UInt64 = 200_000_000
     static let cycleGap: UInt64 = 300_000_000

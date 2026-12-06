@@ -27,19 +27,10 @@ struct SettingsSheet: View {
                     }
 
                     group("控制") {
-                        SettingRow(title: "允许向烘豆机发送指令",
-                                   subtitle: settings.allowsControl
-                                       ? "可以在「目标曲线」面板里开始跟随"
-                                       : "打开后才能跟随曲线；平时只读取数据") {
-                            Toggle("", isOn: $settings.allowsControl)
-                                .labelsHidden()
-                                .tint(Theme.fg)
-                        }
-                        Hairline()
-                        Text("跟随曲线时，app 每秒向烘豆机写入目标温度，并打开机器的 PID。app 不提供启动、停止、投豆、排豆按钮，这些仍在机器面板上操作。")
-                            .font(Theme.text(12))
-                            .foregroundStyle(Theme.fg3)
-                            .padding(.vertical, 10)
+                        Text("启动、停止、投豆和火力、风力的调节都是直接发给烘豆机的指令，每一条都会记进「设备」面板的操作记录。蓝牙断开后机器可能仍在加热，请在机器面板上确认。")
+                            .font(Theme.text(13))
+                            .foregroundStyle(Theme.fg2)
+                            .padding(.vertical, 8)
                     }
 
                     group("连接") {
@@ -123,9 +114,7 @@ struct SettingsSheet: View {
             Text("用于 E-Meter 烘豆机的伴侣 app。通过低功耗蓝牙读取温度、计时、火力和风力，把它们画成曲线并记录下来；可以导入 Artisan 曲线，让烘豆机按曲线跟随。")
                 .font(Theme.text(13))
                 .foregroundStyle(Theme.fg2)
-            Text(settings.allowsControl
-                 ? "只有在你主动开始跟随后，app 才会写入目标温度和 PID 开关。启动、停止、投豆、排豆请在机器面板上操作；蓝牙断开后机器可能仍在加热。"
-                 : "「允许向烘豆机发送指令」没有打开，这个版本不会向烘豆机写入任何数据。启动、停止、投豆、排豆请在机器面板上操作。")
+            Text("启动、停止、投豆和火力、风力的调节都是直接发给烘豆机的指令，每一条都会记进「设备」面板的操作记录。蓝牙断开后机器可能仍在加热，请在机器面板上确认。")
                 .font(Theme.text(13))
                 .foregroundStyle(Theme.fg)
         }

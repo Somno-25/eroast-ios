@@ -9,13 +9,7 @@ final class AppSettings: ObservableObject {
         static let temperatureOffset = "temperatureOffset"
         static let showsTargetLine = "showsTargetLine"
         static let autoReconnect = "autoReconnect"
-        static let allowsControl = "allowsControl"
         static let lastBeanName = "lastBeanName"
-    }
-
-    /** 允许向烘豆机发送指令（曲线跟随会写入目标温度和 PID 开关），默认关闭 */
-    @Published var allowsControl: Bool {
-        didSet { defaults.set(allowsControl, forKey: Key.allowsControl) }
     }
 
     /** 上次保存时填的豆名，保存下一锅时先填上 */
@@ -46,6 +40,5 @@ final class AppSettings: ObservableObject {
         temperatureOffset = defaults.double(forKey: Key.temperatureOffset)
         showsTargetLine = defaults.object(forKey: Key.showsTargetLine) as? Bool ?? true
         autoReconnect = defaults.object(forKey: Key.autoReconnect) as? Bool ?? true
-        allowsControl = defaults.object(forKey: Key.allowsControl) as? Bool ?? false
     }
 }

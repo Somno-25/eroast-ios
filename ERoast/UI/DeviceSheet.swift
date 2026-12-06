@@ -31,9 +31,7 @@ struct DeviceSheet: View {
                         nearbySection
                     }
                     diagnostics
-                    Text(settings.allowsControl
-                         ? "只有在你主动开始跟随曲线时，才会写入目标温度和 PID 开关。启动、停止、投豆、排豆仍在机器面板上操作。"
-                         : "「允许向烘豆机发送指令」没有打开，当前只读取数据。")
+                    Text("启动、停止、投豆和火力、风力的调节都是直接发给烘豆机的指令。")
                         .font(Theme.text(12))
                         .foregroundStyle(Theme.fg3)
                 }

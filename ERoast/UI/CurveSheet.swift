@@ -9,7 +9,6 @@ struct CurveSheet: View {
     @Binding var isPresented: Bool
 
     @State private var showImporter = false
-    @State private var confirmFollow = false
     @State private var confirmDelete: RoastCurve?
     @State private var importError: String?
 
@@ -63,13 +62,6 @@ struct CurveSheet: View {
             })
             .ignoresSafeArea()
         }
-        .confirmationDialog("开始跟随这条曲线？", isPresented: $confirmFollow, titleVisibility: .visible) {
-            Button("开始跟随") {
-                _ = central.startFollowing()
-            }
-        } message: {
-            Text("app 会打开烘豆机的 PID，并从当前计时处开始，每秒写入「\(central.selectedCurve?.name ?? "")」的目标温度。请先投豆，并把计时清零。")
-        }
         .confirmationDialog("删除「\(confirmDelete?.name ?? "")」？", isPresented: Binding(
             get: { confirmDelete != nil },
             set: { if !$0 { confirmDelete = nil } }
@@ -93,43 +85,30 @@ struct CurveSheet: View {
     private var followSection: some View {
         VStack(alignment: .leading, spacing: 14) {
             SectionTitle(title: "跟随", trailing: central.selectedCurve.map { "已选 \($0.name)" })
-            if settings.allowsControl {
-                if central.followState == .active {
-                    CapsuleButton("停止跟随，关闭 PID", style: .danger) {
-                        central.stopFollowing()
-                    }
-                    Text("正在跟随「\(central.selectedCurve?.name ?? "")」。要结束请点上面的按钮；直接断开蓝牙或退出 app，机器上的 PID 可能仍然开着。")
+            if central.followState == .active {
+                CapsuleButton("停止跟随，关闭 PID", style: .danger) {
+                    central.stopFollowing()
+                }
+                Text("正在跟随「\(central.selectedCurve?.name ?? "")」。直接断开蓝牙或退出 app，机器上的 PID 可能仍然开着。")
+                    .font(Theme.text(12))
+                    .foregroundStyle(Theme.fg2)
+            } else {
+                CapsuleButton("开始跟随", style: .primary,
+                              enabled: isReady && central.selectedCurve != nil && !timerBeyondCurve) {
+                    _ = central.startFollowing()
+                }
+                if !isReady {
+                    Caption(text: "需要先连接烘豆机")
+                } else if central.selectedCurve == nil {
+                    Caption(text: "先在下面选择一条曲线")
+                } else if timerBeyondCurve {
+                    Text("烘豆机的计时是 \(Format.clock(central.telemetry?.seconds))，已经超过这条曲线的长度 \(Format.clock(central.selectedCurve?.durationSeconds ?? 0))。请先在机器上把计时清零，再点「开始跟随」。")
                         .font(Theme.text(12))
                         .foregroundStyle(Theme.fg2)
+                        .fixedSize(horizontal: false, vertical: true)
                 } else {
-                    CapsuleButton("开始跟随", style: .primary,
-                                  enabled: isReady && central.selectedCurve != nil && !timerBeyondCurve) {
-                        confirmFollow = true
-                    }
-                    if !isReady {
-                        Caption(text: "需要先连接烘豆机")
-                    } else if central.selectedCurve == nil {
-                        Caption(text: "先在下面选择一条曲线")
-                    } else if timerBeyondCurve {
-                        Text("烘豆机的计时是 \(Format.clock(central.telemetry?.seconds))，已经超过这条曲线的长度 \(Format.clock(central.selectedCurve?.durationSeconds ?? 0))。请先在机器上把计时清零，再点「开始跟随」。")
-                            .font(Theme.text(12))
-                            .foregroundStyle(Theme.fg2)
-                            .fixedSize(horizontal: false, vertical: true)
-                    } else {
-                        Caption(text: "从当前计时 \(Format.clock(central.telemetry?.seconds)) 开始，曲线长 \(Format.clock(central.selectedCurve?.durationSeconds ?? 0))。请先投豆；计时不是 0:00 的话，请先在机器上清零")
-                    }
+                    Caption(text: "从当前计时 \(Format.clock(central.telemetry?.seconds)) 开始，曲线长 \(Format.clock(central.selectedCurve?.durationSeconds ?? 0))。在「烘焙」页点「投豆」也可以：计时会清零并自动开始跟随")
                 }
-            } else {
-                Text("还没有允许发送指令。打开下面的开关后，才能让 app 按曲线向烘豆机写入目标温度。")
-                    .font(Theme.text(13))
-                    .foregroundStyle(Theme.fg2)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            SettingRow(title: "允许向烘豆机发送指令",
-                       subtitle: settings.allowsControl ? "跟随曲线时会写入目标温度和 PID 开关" : "关闭时只读取数据") {
-                Toggle("", isOn: $settings.allowsControl)
-                    .labelsHidden()
-                    .tint(Theme.fg)
             }
         }
     }

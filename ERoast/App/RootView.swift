@@ -76,10 +76,6 @@ struct RootView: View {
         } message: {
             Text(importError ?? "")
         }
-        .onChange(of: settings.allowsControl) { _, allowed in
-            // 关掉「允许发送指令」时，正在进行的跟随也要停下
-            if !allowed { central.stopFollowing() }
-        }
         .task {
             central.start()
             // 演示模式：启动后直接打开要截图的面板
