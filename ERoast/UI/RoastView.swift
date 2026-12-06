@@ -40,9 +40,6 @@ struct RoastView: View {
                 if hasChart {
                     followBanner
                     chartSection
-                    if central.isRecording {
-                        recordingBar
-                    }
                 } else {
                     emptyChart
                 }
@@ -179,6 +176,9 @@ struct RoastView: View {
                        events: central.events)
             RoastLanes(samples: central.samples, xMax: xMax)
             legend
+            if central.isRecording {
+                recordingBar
+            }
             curveRow
         }
     }

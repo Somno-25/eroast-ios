@@ -110,7 +110,9 @@ struct RoastChart: View {
                 }
             }
         }
-        .frame(height: 240)
+        .frame(height: 220)
+        // 事件名画在图的上方，这里留出位置
+        .padding(.top, 22)
     }
 
     private func line(_ series: Series) -> some ChartContent {
@@ -194,21 +196,7 @@ struct RoastLanes: View {
         let high = values.max() ?? 0
         let margin = max((high - low) * 0.15, 0.5)
         let domain: ClosedRange<Double> = lane.range ?? (low - margin)...(high + margin)
-        return HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 0) {
-                Text(lane.name)
-                    .font(Theme.text(11))
-                    .foregroundStyle(Theme.fg3)
-                HStack(alignment: .firstTextBaseline, spacing: 2) {
-                    Text(current.map { String(format: "%.\(lane.digits)f", $0) } ?? "--")
-                        .font(Theme.number(13, .medium))
-                        .foregroundStyle(lane.color)
-                    Text(lane.unit)
-                        .font(Theme.text(10))
-                        .foregroundStyle(Theme.fg3)
-                }
-            }
-            .frame(width: 70, alignment: .leading)
+        return ZStack(alignment: .leading) {
             Chart {
                 ForEach(lane.points) { point in
                     // 只有一个点时画不成线，画一个点
@@ -226,11 +214,24 @@ struct RoastLanes: View {
             .chartYScale(domain: domain)
             .chartXAxis(.hidden)
             .chartYAxis(.hidden)
-            // 温度图右侧有刻度文字，这里留出同样的宽度，两条图的横轴才对齐
-            .padding(.trailing, 30)
-            .frame(height: 28)
+            // 温度图右侧留给刻度文字的宽度
+            .padding(.trailing, 8)
+            // 名称和当前值盖在图的左端。不放成单独一栏，小图才和温度图一样宽，横轴对得齐
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text(lane.name)
+                    .font(Theme.text(11))
+                    .foregroundStyle(Theme.fg3)
+                Text(current.map { String(format: "%.(lane.digits)f", $0) } ?? "--")
+                    .font(Theme.number(12, .medium))
+                    .foregroundStyle(lane.color)
+                Text(lane.unit)
+                    .font(Theme.text(10))
+                    .foregroundStyle(Theme.fg3)
+            }
+            .padding(.horizontal, 5)
+            .background(Theme.bg)
         }
-    }
+        .frame(height: 26)    }
 }
 
 /// 曲线列表里的小缩略图

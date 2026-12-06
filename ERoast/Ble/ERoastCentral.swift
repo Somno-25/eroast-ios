@@ -246,7 +246,7 @@ final class ERoastCentral: NSObject, ObservableObject {
         if curves.curves.isEmpty {
             for curve in DemoData.curves() { curves.upsert(curve) }
         }
-        selectedCurve = curves.curves.first
+        selectedCurve = curves.curves.first { $0.name == "preset_direct" } ?? curves.curves.first
 
         guard screen != .empty, screen != .devices else {
             if screen == .devices {
