@@ -180,15 +180,18 @@ struct RoastLanes: View {
         ]
     }
 
-        // 名称和当前值放在小图上面的一行，用颜色对应下面的线；
-        // 不放成图旁边的单独一栏，小图才和温度图一样宽，横轴对得齐
-        HStack(spacing: 16) {
-            ForEach(lanes) { lane in
-                label(lane)
+    var body: some View {
+            VStack(alignment: .leading, spacing: 4) {
+            // 名称和当前值放在小图上面的一行，用颜色对应下面的线；
+            // 不放成图旁边的单独一栏，小图才和温度图一样宽，横轴对得齐
+            HStack(spacing: 16) {
+                ForEach(lanes) { lane in
+                    label(lane)
+                }
             }
-        }
-        ForEach(lanes) { lane in
+            ForEach(lanes) { lane in
             laneRow(lane)
+        }
         }
     }
 
