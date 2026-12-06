@@ -255,12 +255,15 @@ struct RoastView: View {
     /// 固定在底部：启动烘焙、投豆、停止，以及火力、风力的加减。指令的顺序与官方 app 一致。
     private var controlBar: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 CapsuleButton("启动烘焙", tint: sending("启动烘焙") ? Theme.accent : nil) {
                     central.startRoasting()
                 }
                 CapsuleButton("投豆", style: .primary, tint: sending("投豆") ? Theme.accent : nil) {
                     central.charge()
+                }
+                CapsuleButton("排豆", tint: sending("排豆") ? Theme.accent : nil) {
+                    central.dropBeans()
                 }
                 CapsuleButton("停止", style: .danger, tint: sending("停止") ? Theme.accent : nil) {
                     central.stopRoasting()
@@ -309,7 +312,7 @@ struct RoastView: View {
                     .foregroundStyle(Theme.red)
                 Text(feedback?.text ?? "")
             case nil:
-                Text("投豆会把计时清零；选中了目标曲线时，还会打开 PID 并开始跟随。")
+                Text("投豆会清零计时并开始跟随；排豆不会让机器停下，停机请点「停止」。")
             }
         }
         .font(Theme.text(11))

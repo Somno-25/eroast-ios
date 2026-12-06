@@ -578,13 +578,29 @@ final class ERoastCentral: NSObject, ObservableObject {
         }
     }
 
-    /// 停止。与官方 app 一致：写「停止」（R14=1），再关闭 PID（R15=0）。
+    /// 停止：让整台机器停下来。前两条与官方 app 的「停止」一致：写「停止」（R14=1），再关闭 PID（R15=0）。
+    /// 烘豆途中机器收到后只是关掉火力、进入冷却，滚筒和风扇还在转；再写一次停止，机器才完全停下
+    /// （2026-12-06 用户在实机上看到的顺序）。
     func stopRoasting() {
         performControl("停止") {
             try await self.writeRegister(address: RegisterMap.Address.stopOrDrop, value: 1)
             try await self.writeRegister(address: RegisterMap.Address.pid, value: 0)
+            try await self.writeRegister(address: RegisterMap.Address.stopOrDrop, value: 1)
             if self.followState == .active { self.followState = .idle }
-            return "地址14=1，地址15=0"
+            return "地址14=1，地址15=0，地址14=1"
+        }
+    }
+
+    /// 排豆。与官方 app 一致：只写「排豆」（R14=2）。app 这边同时停止跟随（不再写目标温度），
+    /// 并在记录里标出豆时刻。机器不会因此停下，要停机器再点「停止」。
+    func dropBeans() {
+        performControl("排豆") {
+            try await self.writeRegister(address: RegisterMap.Address.stopOrDrop, value: 2)
+            if self.followState == .active { self.followState = .idle }
+            if self.isRecording, !self.events.contains(where: { $0.kind == .drop }) {
+                self.markEvent(.drop)
+            }
+            return "地址14=2"
         }
     }
 
