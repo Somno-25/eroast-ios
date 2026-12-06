@@ -144,6 +144,7 @@ struct RoastLanes: View {
         struct Point {
             let second: Double
             let value: Double
+            var id: Double { second }
         }
 
         let name: String

@@ -519,18 +519,18 @@ final class ERoastCentral: NSObject, ObservableObject {
 
     /// 界面上显示的火力/风力原始值（×0.1 %）：优先用刚发出的新值
     func commandedValue(at address: Int) -> Int? {
-        commandValues[address] ?? registers[address].map(Int.init)
+        commandValues[address] ?? self.registers[address].map(Int.init)
     }
 
     /// 启动烘焙。与官方 app 一致：先写当前风力，再写「启动」（R13=1）。
     func startRoasting() {
         performControl("启动烘焙") {
             var detail = ""
-            if let wind = registers[RegisterMap.Address.windPower] {
-                try await writeRegister(address: RegisterMap.Address.windPower, value: Int(wind))
+            if let wind = self.registers[RegisterMap.Address.windPower] {
+                try await self.writeRegister(address: RegisterMap.Address.windPower, value: Int(wind))
                 detail = "地址12=\(wind), "
             }
-            try await writeRegister(address: RegisterMap.Address.startRoast, value: 1)
+            try await self.writeRegister(address: RegisterMap.Address.startRoast, value: 1)
             return detail + "地址13=1"
         }
     }
@@ -540,15 +540,15 @@ final class ERoastCentral: NSObject, ObservableObject {
     func charge() {
         let curve = selectedCurve
         performControl("投豆") {
-            if let wind = registers[RegisterMap.Address.windPower] {
-                try await writeRegister(address: RegisterMap.Address.windPower, value: Int(wind))
+            if let wind = self.registers[RegisterMap.Address.windPower] {
+                try await self.writeRegister(address: RegisterMap.Address.windPower, value: Int(wind))
             }
-            try await writeRegister(address: RegisterMap.Address.roastTime, value: 0)
+            try await self.writeRegister(address: RegisterMap.Address.roastTime, value: 0)
             if let curve {
-                try await writeRegister(address: RegisterMap.Address.pid, value: 1)
-                followCurveID = curve.id
-                consecutiveWriteFailures = 0
-                followState = .active
+                try await self.writeRegister(address: RegisterMap.Address.pid, value: 1)
+                self.followCurveID = curve.id
+                self.consecutiveWriteFailures = 0
+                self.followState = .active
                 return "计时清零，打开 PID，开始跟随「\(curve.name)」"
             }
             return "计时清零（没有选择曲线，没有打开 PID）"
@@ -558,9 +558,9 @@ final class ERoastCentral: NSObject, ObservableObject {
     /// 停止。与官方 app 一致：写「停止」（R14=1），再关闭 PID（R15=0）。
     func stopRoasting() {
         performControl("停止") {
-            try await writeRegister(address: RegisterMap.Address.stopOrDrop, value: 1)
-            try await writeRegister(address: RegisterMap.Address.pid, value: 0)
-            if followState == .active { followState = .idle }
+            try await self.writeRegister(address: RegisterMap.Address.stopOrDrop, value: 1)
+            try await self.writeRegister(address: RegisterMap.Address.pid, value: 0)
+            if self.followState == .active { self.followState = .idle }
             return "地址14=1，地址15=0"
         }
     }
@@ -577,7 +577,7 @@ final class ERoastCentral: NSObject, ObservableObject {
         commandValues[address] = next
         performControl("\(name)调到 \(String(format: "%.1f", Double(next) / 10)) %") {
             do {
-                try await writeRegister(address: address, value: next)
+                try await self.writeRegister(address: address, value: next)
             } catch {
                 self.commandValues[address] = nil
                 throw error
