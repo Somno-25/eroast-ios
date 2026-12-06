@@ -5,12 +5,15 @@ import UniformTypeIdentifiers
 /// 选中一条就回到烘焙页；开始跟随是在烘焙页点「投豆」。
 struct CurveSheet: View {
     @EnvironmentObject var central: ERoastCentral
+    @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var curves: CurveStore
     @Binding var isPresented: Bool
 
     @State private var showImporter = false
     @State private var confirmDelete: RoastCurve?
     @State private var importError: String?
+    @State private var pullingCloud = false
+    @State private var cloudMessage: String?
 
     /// 当前这一锅够长的话，可以拿它生成曲线
     private var canMakeFromRecord: Bool {
@@ -92,6 +95,17 @@ struct CurveSheet: View {
                     makeCurve()
                 }
             }
+            if !settings.hubURL.trimmingCharacters(in: .whitespaces).isEmpty {
+                CapsuleButton(pullingCloud ? "正在拉取云端曲线…" : "拉取云端 / AI 曲线", style: .primary, enabled: !pullingCloud) {
+                    pullCloudCurves()
+                }
+                if let cloudMessage {
+                    Text(cloudMessage)
+                        .font(Theme.text(12))
+                        .foregroundStyle(Theme.fg2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
             Text("点「导入」后在「文件」里找到 .alog 就能导入；也可以在「文件」里长按 .alog，选「共享 → 烘豆」，或者把它拷贝到「我的 iPhone → 烘豆」文件夹，app 会自动导入。")
                 .font(Theme.text(12))
                 .foregroundStyle(Theme.fg3)
@@ -165,6 +179,35 @@ struct CurveSheet: View {
         }
         central.selectedCurve = curves.add(from: central.liveRecord)
         isPresented = false
+    }
+
+    private func pullCloudCurves() {
+        pullingCloud = true
+        cloudMessage = nil
+        let url = settings.hubURL
+        let token = settings.hubToken
+        Task {
+            do {
+                let remote = try await HubSync.fetchCurves(baseURL: url, token: token)
+                if remote.isEmpty {
+                    cloudMessage = "云端目前没有曲线。可以让 Gemini 调用 save_curve 下发一条新曲线。"
+                } else {
+                    for curve in remote.reversed() {
+                        curves.upsert(curve)
+                    }
+                    if let newest = remote.first {
+                        if central.followState == .active, central.selectedCurve?.id != newest.id {
+                            central.stopFollowing()
+                        }
+                        central.selectedCurve = newest
+                    }
+                    cloudMessage = "已同步 \(remote.count) 条云端曲线，并选中「\(remote.first?.name ?? "")」。"
+                }
+            } catch {
+                cloudMessage = "拉取失败：\(error.localizedDescription)"
+            }
+            pullingCloud = false
+        }
     }
 
     private func delete(_ curve: RoastCurve) {

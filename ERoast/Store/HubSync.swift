@@ -71,6 +71,41 @@ enum HubSync {
         }
     }
 
+    private struct CurvesResponse: Decodable {
+        let curves: [RoastCurve]
+    }
+
+    /// 从 Cloudflare Coffee Hub 拉取 AI 下发 / 云端保存的目标曲线。
+    static func fetchCurves(baseURL: String, token: String) async throws -> [RoastCurve] {
+        let base = normalizedBase(baseURL)
+        guard !base.isEmpty else { throw SyncError.notConfigured }
+        guard let url = URL(string: "\(base)/api/curves") else { throw SyncError.invalidURL }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 15
+        let trimmedToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedToken.isEmpty {
+            request.setValue("Bearer \(trimmedToken)", forHTTPHeaderField: "Authorization")
+        }
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse else { return [] }
+        if http.statusCode == 401 { throw SyncError.unauthorized }
+        guard (200...299).contains(http.statusCode) else {
+            let body = String(data: data, encoding: .utf8) ?? ""
+            throw SyncError.server(http.statusCode, String(body.prefix(120)))
+        }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .custom { decoder in
+            let container = try decoder.singleValueContainer()
+            let raw = try container.decode(String.self)
+            let withFrac = ISO8601DateFormatter()
+            withFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            if let date = withFrac.date(from: raw) { return date }
+            if let date = ISO8601DateFormatter().date(from: raw) { return date }
+            return Date()
+        }
+        return try decoder.decode(CurvesResponse.self, from: data).curves
+    }
+
     /// 生成可直接粘贴到 Gemini 网页端 / App 的结构化烘豆报告。
     static func markdownSummary(for record: RoastRecord, intervalSeconds: Int = 30) -> String {
         var lines: [String] = []
