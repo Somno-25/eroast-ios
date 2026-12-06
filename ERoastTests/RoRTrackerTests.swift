@@ -13,31 +13,31 @@ final class RoRTrackerTests: XCTestCase {
 
     func testNeedsMinimumWindowBeforeReporting() {
         var tracker = RoRTracker()
-        linear(&tracker, from: 0, count: 20) // 0...19，跨度 19 秒 < 20 秒
+        linear(&tracker, from: 0, count: 10) // 0...9，跨度 9 秒 < 10 秒
         XCTAssertNil(tracker.value)
-        tracker.add(second: 30, beanTemp: 115.0)
-        // 30 秒升温 15 ℃ → 30.0 ℃/min
+        tracker.add(second: 15, beanTemp: 107.5)
+        // 15 秒线性升温 7.5 ℃ → 30.0 ℃/min
         XCTAssertEqual(tracker.value ?? 0, 30.0, accuracy: 0.0001)
     }
 
     func testHandlesSkippedBleSecondsAccurately() {
         var tracker = RoRTracker()
-        // 模拟蓝牙每 2 秒才收到一次（跳秒）：跨度 30 秒，升温 15 ℃ → 仍应是 30.0 ℃/min，而不是虚高一倍
-        linear(&tracker, from: 0, count: 16, step: 2)
+        // 模拟蓝牙每 2 秒才收到一次（跳秒）：跨度 16 秒，升温 8 ℃ → 仍应是 30.0 ℃/min
+        linear(&tracker, from: 0, count: 9, step: 2)
         XCTAssertEqual(tracker.value ?? 0, 30.0, accuracy: 0.0001)
     }
 
     func testIgnoresDuplicateSecond() {
         var tracker = RoRTracker()
-        linear(&tracker, from: 0, count: 10)
-        tracker.add(second: 9, beanTemp: 999)
-        XCTAssertEqual(tracker.lastSecond, 9)
+        linear(&tracker, from: 0, count: 8)
+        tracker.add(second: 7, beanTemp: 999)
+        XCTAssertEqual(tracker.lastSecond, 7)
         XCTAssertNil(tracker.value)
     }
 
     func testResetWhenTimeRewinds() {
         var tracker = RoRTracker()
-        linear(&tracker, from: 0, count: 31)
+        linear(&tracker, from: 0, count: 16)
         XCTAssertNotNil(tracker.value)
         tracker.resetIfRewound(to: 0)
         XCTAssertNil(tracker.value)
@@ -46,7 +46,7 @@ final class RoRTrackerTests: XCTestCase {
 
     func testCoolingGivesNegativeRate() {
         var tracker = RoRTracker()
-        for second in 0...30 {
+        for second in 0...15 {
             tracker.add(second: second, beanTemp: 200 - Double(second))
         }
         // 每秒降 1 ℃ → -60.0 ℃/min
@@ -54,7 +54,7 @@ final class RoRTrackerTests: XCTestCase {
     }
 
     func testSeriesToleratesSkippedSeconds() {
-        let samples = stride(from: 0, through: 60, by: 2).map { second in
+        let samples = stride(from: 0, through: 40, by: 2).map { second in
             RoastSample(second: second, beanTemp: 100 + Double(second) * 0.25)
         }
         let series = RoRTracker.series(from: samples)

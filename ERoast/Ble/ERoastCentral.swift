@@ -147,6 +147,12 @@ final class ERoastCentral: NSObject, ObservableObject {
     }
     /// 曲线跟随的状态
     @Published private(set) var followState: FollowState = .idle
+    /// 目标 RoR 接管控制（与曲线跟随互斥，开启后每秒按目标 RoR 动态推算目标豆温写给 R9）
+    @Published private(set) var rorTakeoverActive = false
+    @Published var targetRoR: Double = 6.0
+    private var rorAnchorSecond: Int?
+    private var rorAnchorTemp: Double?
+    private var rorLastTargetTemp: Double?
     /// 界面上选中的目标曲线，显示为虚线
     @Published var selectedCurve: RoastCurve? {
         didSet { UserDefaults.standard.set(selectedCurve?.id.uuidString, forKey: ERoastConfig.selectedCurveKey) }
@@ -572,6 +578,12 @@ final class ERoastCentral: NSObject, ObservableObject {
     /// 连接断开：留下记录的草稿；跟随之中的话提示用户
     private func linkLost() {
         persistDraft()
+        if rorTakeoverActive {
+            rorTakeoverActive = false
+            rorAnchorSecond = nil
+            rorAnchorTemp = nil
+            rorLastTargetTemp = nil
+        }
         if followState == .active {
             followState = .interrupted("连接断开，已停止跟随。烘豆机上的 PID 可能仍然开着，请在机器面板上确认。")
         }
@@ -611,6 +623,7 @@ final class ERoastCentral: NSObject, ObservableObject {
             try await self.writeRegister(address: RegisterMap.Address.roastTime, value: 0)
             if let curve {
                 try await self.writeRegister(address: RegisterMap.Address.pid, value: 1)
+                self.rorTakeoverActive = false
                 self.followCurveID = curve.id
                 self.consecutiveWriteFailures = 0
                 self.followState = .active
@@ -629,6 +642,7 @@ final class ERoastCentral: NSObject, ObservableObject {
             try await self.writeRegister(address: RegisterMap.Address.pid, value: 0)
             try await self.writeRegister(address: RegisterMap.Address.stopOrDrop, value: 1)
             if self.followState == .active { self.followState = .idle }
+            self.rorTakeoverActive = false
             return "地址14=1，地址15=0，地址14=1"
         }
     }
@@ -639,6 +653,7 @@ final class ERoastCentral: NSObject, ObservableObject {
         performControl("排豆") {
             try await self.writeRegister(address: RegisterMap.Address.stopOrDrop, value: 2)
             if self.followState == .active { self.followState = .idle }
+            self.rorTakeoverActive = false
             if self.isRecording, !self.events.contains(where: { $0.kind == .drop }) {
                 self.markEvent(.drop)
             }
@@ -770,6 +785,61 @@ final class ERoastCentral: NSObject, ObservableObject {
         followState = .idle
         appendLog("停止跟随，关闭 PID")
         sendControl(.pidOff)
+    }
+
+    // MARK: - 目标 RoR 接管控制
+
+    /// 开启目标 RoR 接管：关闭曲线跟随、打开 PID，按当前豆温 + 目标 RoR 每秒推算 R9 目标温度。
+    func startRoRTakeover() {
+        guard Demo.screen == nil, case .ready = link,
+              let telemetry, let beanTemp = telemetry.beanTemp else { return }
+        if followState == .active {
+            followState = .idle
+        }
+        let sec = telemetry.seconds ?? 0
+        rorAnchorSecond = sec
+        rorAnchorTemp = beanTemp
+        rorLastTargetTemp = beanTemp
+        rorTakeoverActive = true
+        consecutiveWriteFailures = 0
+        appendLog(String(format: "开启目标 RoR 接管：%.1f ℃/min（锚点 %.1f ℃）", targetRoR, beanTemp))
+        sendControl(.pidOn)
+        sendRoRTarget(second: sec, beanTemp: beanTemp)
+    }
+
+    /// 退出目标 RoR 接管并关闭 PID。
+    func stopRoRTakeover() {
+        guard rorTakeoverActive else { return }
+        rorTakeoverActive = false
+        rorAnchorSecond = nil
+        rorAnchorTemp = nil
+        rorLastTargetTemp = nil
+        appendLog("退出目标 RoR 接管，关闭 PID")
+        sendControl(.pidOff)
+    }
+
+    /// 接管途中平滑调整目标 RoR（以当前目标温度重新锚定，不产生阶跃跳变）。
+    func adjustTargetRoR(by delta: Double) {
+        let next = min(25.0, max(0.0, ((targetRoR + delta) * 2).rounded() / 2))
+        guard abs(next - targetRoR) > 0.01 else { return }
+        targetRoR = next
+        if rorTakeoverActive, let sec = telemetry?.seconds, let bt = telemetry?.beanTemp {
+            rorAnchorSecond = sec
+            rorAnchorTemp = rorLastTargetTemp ?? bt
+            appendLog(String(format: "目标 RoR 调为 %.1f ℃/min", targetRoR))
+        }
+    }
+
+    private func sendRoRTarget(second: Int, beanTemp: Double) {
+        let anchorSec = rorAnchorSecond ?? second
+        let anchorTemp = rorAnchorTemp ?? beanTemp
+        let elapsed = max(0, second - anchorSec)
+        var target = anchorTemp + (targetRoR / 60.0) * Double(elapsed)
+        // 防止目标温超前实测豆温过多导致 PID 积分饱和（最多领先 8 ℃）
+        target = min(target, beanTemp + 8.0)
+        target = min(250.0, max(0.0, target))
+        rorLastTargetTemp = target
+        sendControl(.targetTemperature(Int((target * 10).rounded())))
     }
 
     /// 导入一份 Artisan 的 .alog 并选为当前曲线。成功返回 nil，失败返回给用户看的原因。
@@ -1201,6 +1271,8 @@ final class ERoastCentral: NSObject, ObservableObject {
             rorTracker.add(second: second, beanTemp: beanTemp)
             if followState == .active, second > 0 {
                 sendTarget(second)
+            } else if rorTakeoverActive {
+                sendRoRTarget(second: second, beanTemp: beanTemp)
             }
             if Demo.screen == nil, isRecording, second > 0 {
                 if let windRaw = automation.evaluateAutoWind(
@@ -1241,7 +1313,7 @@ final class ERoastCentral: NSObject, ObservableObject {
         if samples.count > 20_000 {
             samples.removeFirst(samples.count - 20_000)
         }
-        ror = second > 35 ? rorTracker.value : nil
+        ror = second >= RoRTracker.minSpanSeconds ? rorTracker.value : nil
     }
 
     // MARK: - 蓝牙状态处理

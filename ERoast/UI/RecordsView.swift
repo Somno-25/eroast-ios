@@ -245,7 +245,21 @@ struct RoastDetailView: View {
             if let development = record.developmentSeconds {
                 Hairline()
                 DataRow(label: "发展时间",
-                        value: Format.clock(development) + (record.developmentPercent.map { String(format: "（%.0f %%）", $0) } ?? ""))
+                        value: Format.clock(development) + (record.developmentPercent.map { String(format: "（发展率 %.1f %%）", $0) } ?? ""))
+            }
+            if let fc = record.firstCrackMetrics {
+                if let pre = fc.preCrackRoR {
+                    Hairline()
+                    DataRow(label: "一爆前 60s RoR", value: String(format: "%.1f ℃/min", pre))
+                }
+                if let rise = fc.postCrackTempRise {
+                    Hairline()
+                    DataRow(label: "一爆后温升", value: String(format: "%+.1f ℃", rise))
+                }
+                if let avg = fc.devRoRAvg, let minVal = fc.devRoRMin, let maxVal = fc.devRoRMax {
+                    Hairline()
+                    DataRow(label: "发展段 RoR", value: String(format: "均值 %.1f（%.1f ~ %.1f）", avg, minVal, maxVal))
+                }
             }
             if let ror = record.averageRoR {
                 Hairline()

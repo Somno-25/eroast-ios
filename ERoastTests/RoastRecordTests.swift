@@ -23,6 +23,11 @@ final class RoastRecordTests: XCTestCase {
         XCTAssertEqual(record.developmentSeconds, 120)
         XCTAssertEqual(record.developmentPercent ?? 0, 20, accuracy: 0.001)
         XCTAssertEqual(record.dropTemperature ?? 0, 205, accuracy: 0.001)
+        // 每秒升 0.2 ℃ → 12.0 ℃/min；一爆 196 ℃ → 出豆 205 ℃，温升 9.0 ℃
+        let fc = try? XCTUnwrap(record.firstCrackMetrics)
+        XCTAssertEqual(fc?.preCrackRoR ?? 0, 12.0, accuracy: 0.01)
+        XCTAssertEqual(fc?.postCrackTempRise ?? 0, 9.0, accuracy: 0.01)
+        XCTAssertEqual(fc?.devRoRAvg ?? 0, 12.0, accuracy: 0.01)
     }
 
     func testNoFirstCrackMeansNoDevelopment() {

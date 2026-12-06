@@ -126,9 +126,43 @@ struct RoastRecord: Codable, Equatable, Identifiable {
 
     var averageRoR: Double? {
         guard let first = samples.first, let last = samples.last,
-              last.second > first.second, last.second - first.second >= 30 else { return nil }
-        let window = samples.filter { $0.second >= last.second - 30 }
-        guard let oldest = window.first, last.second > oldest.second else { return nil }
-        return (last.beanTemp - oldest.beanTemp) / (Double(last.second - oldest.second) / 60)
+              last.second > first.second, last.second - first.second >= 15 else { return nil }
+        return RoRTracker.series(from: samples).last?.ror
+    }
+
+    /// 一爆前后关键指标（全热风烘豆机核心复盘维度）
+    struct FirstCrackMetrics: Equatable {
+        /// 一爆前 60 秒平均 RoR（℃/min）
+        var preCrackRoR: Double?
+        /// 一爆后温升（出豆豆温 − 一爆豆温，℃）
+        var postCrackTempRise: Double?
+        /// 发展段（一爆到出豆）RoR 均值与最小/最大值（℃/min）
+        var devRoRAvg: Double?
+        var devRoRMin: Double?
+        var devRoRMax: Double?
+    }
+
+    var firstCrackMetrics: FirstCrackMetrics? {
+        guard let fc = firstCrack else { return nil }
+        let endSec = dropEvent?.second ?? durationSeconds
+        let rorPoints = RoRTracker.series(from: samples)
+
+        let prePoints = rorPoints.filter { $0.second >= fc.second - 60 && $0.second <= fc.second }.map(\.ror)
+        let preAvg = prePoints.isEmpty ? nil : prePoints.reduce(0, +) / Double(prePoints.count)
+
+        let postRise = dropTemperature.map { $0 - fc.beanTemp }
+
+        let devPoints = rorPoints.filter { $0.second >= fc.second && $0.second <= endSec }.map(\.ror)
+        let devAvg = devPoints.isEmpty ? nil : devPoints.reduce(0, +) / Double(devPoints.count)
+        let devMin = devPoints.min()
+        let devMax = devPoints.max()
+
+        return FirstCrackMetrics(
+            preCrackRoR: preAvg,
+            postCrackTempRise: postRise,
+            devRoRAvg: devAvg,
+            devRoRMin: devMin,
+            devRoRMax: devMax
+        )
     }
 }

@@ -119,7 +119,18 @@ enum HubSync {
         if let fc = record.firstCrack {
             let dev = record.developmentSeconds.map { Format.clock($0) } ?? "--"
             let dtr = record.developmentPercent.map { String(format: "%.1f%%", $0) } ?? "--"
-            lines.append("- 一爆：\(Format.clock(fc.second)) @ \(Format.temp(fc.beanTemp)) ℃ | 发展 \(dev)（DTR \(dtr)）")
+            lines.append("- 一爆：\(Format.clock(fc.second)) @ \(Format.temp(fc.beanTemp)) ℃ | 发展 \(dev)（发展率 \(dtr)）")
+            if let metrics = record.firstCrackMetrics {
+                var extra: [String] = []
+                if let pre = metrics.preCrackRoR { extra.append(String(format: "一爆前60s RoR %.1f ℃/min", pre)) }
+                if let rise = metrics.postCrackTempRise { extra.append(String(format: "一爆后温升 %+.1f ℃", rise)) }
+                if let avg = metrics.devRoRAvg, let lo = metrics.devRoRMin, let hi = metrics.devRoRMax {
+                    extra.append(String(format: "发展段RoR均值 %.1f (%.1f~%.1f)", avg, lo, hi))
+                }
+                if !extra.isEmpty {
+                    lines.append("- 一爆关键指标：\(extra.joined(separator: " | "))")
+                }
+            }
         }
         if record.weightInGrams != nil || record.weightOutGrams != nil {
             let wIn = record.weightInGrams.map { String(format: "%.1fg", $0) } ?? "--"

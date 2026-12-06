@@ -134,6 +134,9 @@ struct RoastView: View {
     private var chartSection: some View {
         VStack(alignment: .leading, spacing: 12) {
             curveRow
+            if isReady {
+                rorTakeoverBar
+            }
             RoastChart(samples: central.samples,
                        showsTarget: settings.showsTargetLine && central.selectedCurve == nil,
                        curve: central.selectedCurve,
@@ -230,6 +233,84 @@ struct RoastView: View {
         let age = Date().timeIntervalSince(last)
         if age < 3 { return "实时" }
         return "数据 \(Int(age)) 秒前"
+    }
+
+    /// 目标 RoR 接管条：未开启时紧凑单行按钮；开启后可直接 ±0.5 调节目标升温率并随时退出。
+    private var rorTakeoverBar: some View {
+        HStack(spacing: 8) {
+            if central.rorTakeoverActive {
+                Circle().fill(Theme.accent).frame(width: 6, height: 6)
+                Text("RoR 接管")
+                    .font(Theme.text(12, .medium))
+                    .foregroundStyle(Theme.accent)
+                Spacer(minLength: 4)
+                Button { central.adjustTargetRoR(by: -0.5) } label: {
+                    Image(systemName: "minus")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Theme.fg)
+                        .frame(width: 26, height: 26)
+                        .background(Circle().fill(Theme.panel))
+                }
+                .buttonStyle(.plain)
+                Text(String(format: "%.1f ℃/m", central.targetRoR))
+                    .font(Theme.number(12, .semibold))
+                    .foregroundStyle(Theme.fg)
+                    .frame(width: 68)
+                Button { central.adjustTargetRoR(by: 0.5) } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Theme.fg)
+                        .frame(width: 26, height: 26)
+                        .background(Circle().fill(Theme.panel))
+                }
+                .buttonStyle(.plain)
+                Button("退出") {
+                    central.stopRoRTakeover()
+                }
+                .font(Theme.text(11, .medium))
+                .foregroundStyle(Theme.bg)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(Capsule().fill(Theme.fg))
+                .buttonStyle(PressFeedback())
+            } else {
+                Text("目标 RoR 接管")
+                    .font(Theme.text(12))
+                    .foregroundStyle(Theme.fg3)
+                Text(String(format: "%.1f ℃/min", central.targetRoR))
+                    .font(Theme.number(12, .medium))
+                    .foregroundStyle(Theme.fg2)
+                Spacer(minLength: 4)
+                Button { central.adjustTargetRoR(by: -0.5) } label: {
+                    Image(systemName: "minus")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(Theme.fg2)
+                        .frame(width: 24, height: 24)
+                        .background(Circle().fill(Theme.panel))
+                }
+                .buttonStyle(.plain)
+                Button { central.adjustTargetRoR(by: 0.5) } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(Theme.fg2)
+                        .frame(width: 24, height: 24)
+                        .background(Circle().fill(Theme.panel))
+                }
+                .buttonStyle(.plain)
+                Button("接管") {
+                    central.startRoRTakeover()
+                }
+                .font(Theme.text(11, .medium))
+                .foregroundStyle(Theme.fg)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(Capsule().fill(Theme.panel).overlay(Capsule().stroke(Theme.line2, lineWidth: 0.5)))
+                .buttonStyle(PressFeedback())
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(RoundedRectangle(cornerRadius: Theme.corner, style: .continuous).fill(Theme.fill.opacity(0.6)))
     }
 
     /// 选中的目标曲线，紧凑单行放在曲线图上方，永不被底部控制区挡住。

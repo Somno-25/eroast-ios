@@ -70,6 +70,7 @@ jobs:
           tail -n 20 "$LOG"
 
       - name: 界面截图（演示数据）
+        if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/dev'
         run: |
           DEVICE=$(xcrun simctl list devices available | grep -m1 "iPhone " | sed -E 's/.*\(([0-9A-Fa-f-]{36})\).*/\1/')
           [ -n "$DEVICE" ] || { echo "找不到可用的 iPhone 模拟器"; exit 1; }
@@ -110,6 +111,7 @@ jobs:
           ls -lh screenshots
 
       - name: 上传截图
+        if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/dev'
         uses: actions/upload-artifact@v4
         with:
           name: screenshots
@@ -167,7 +169,7 @@ jobs:
             - 版本：`${{ steps.ver.outputs.version }}` · 构建号：`${{ steps.ver.outputs.build }}`
             - 编译 SDK：`iPhoneOS ${{ steps.sdk.outputs.ios_sdk }}`
             - 架构：arm64，iOS 17+
-            - 默认只读取数据（温度、计时、火力、风力）。只有在设置里打开「允许向烘豆机发送指令」并开始跟随曲线时，才会写入目标温度和 PID 开关。
+            - 支持实时豆温/RoR/火力/风力曲线、事件标记与失重率、曲线跟随、自动风力/排豆、PID 参数读写及 Cloudflare Coffee Hub MCP 联动。
 
       - name: 更新本仓库的自签源（source 分支，发布后立即生效）
         if: github.ref == 'refs/heads/main'
