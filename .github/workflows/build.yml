@@ -117,12 +117,12 @@ jobs:
           # 指定大版本的 iPhone 模拟器（没有就返回空）
           pick() {
             xcrun simctl list devices available -j | python3 -c "
-import json, sys
-devices = json.load(sys.stdin)['devices']
-wanted = 'iOS-' + sys.argv[1]
-found = [d for key, items in devices.items() if wanted in key for d in items if d['name'].startswith('iPhone') and d.get('isAvailable')]
-print(found[0]['udid'] if found else '')
-" "$1"
+              import json, sys
+              devices = json.load(sys.stdin)['devices']
+              wanted = 'iOS-' + sys.argv[1]
+              found = [d for key, items in devices.items() if wanted in key for d in items if d['name'].startswith('iPhone') and d.get('isAvailable')]
+              print(found[0]['udid'] if found else '')
+          " "$1"
           }
           # 在每个可用的 iOS 大版本上各跑一遍，看不同系统上文件选择器的表现是否一样
           STATUS=0
