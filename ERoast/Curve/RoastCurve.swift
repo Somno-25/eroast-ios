@@ -112,11 +112,13 @@ enum AlogReader {
         var temperatures = beanTemperatures
         if let rawTimes = object["timex"] as? [Any], rawTimes.count == beanTemperatures.count, rawTimes.count >= 2 {
             let seconds = rawTimes.compactMap { ($0 as? NSNumber)?.doubleValue }
-            let step = seconds[1] - seconds[0]
-            if abs(step - 1) > 0.001, step > 0 {
-                let last = Int(seconds[seconds.count - 1].rounded(.up))
-                temperatures = (0...max(1, last)).map { second in
-                    interpolate(seconds, beanTemperatures, at: Double(second))
+            if seconds.count == beanTemperatures.count {
+                let step = seconds[1] - seconds[0]
+                if abs(step - 1) > 0.001, step > 0 {
+                    let last = Int(seconds[seconds.count - 1].rounded(.up))
+                    temperatures = (0...max(1, last)).map { second in
+                        interpolate(seconds, beanTemperatures, at: Double(second))
+                    }
                 }
             }
         }

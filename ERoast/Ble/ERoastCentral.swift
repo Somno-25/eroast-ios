@@ -65,8 +65,8 @@ enum ERoastConfig {
 
 /// 烘豆机的蓝牙连接：扫描、连接、轮询寄存器，以及控制指令和曲线跟随。
 ///
-/// 平时只读取；用户在「烘焙」页点了启动烘焙、投豆、停止、火力、风力，或者开始跟随后，才会写寄存器。
-/// 控制指令的顺序与官方 app 一致（见 docs/eroast-protocol.md）。排豆仍然只在机器面板上操作。
+/// 平时只读取；用户在「烘焙」页点了启动烘焙、投豆、排豆、停止、火力、风力，或者开始跟随后，才会写寄存器。
+/// 控制指令的顺序与官方 app 一致（见 docs/eroast-protocol.md）。
 /// 结构沿用 BeanCard 的 SupvanBLEPrinter：一个主线程类同时充当两边的代理，
 /// 系统回调是 nonisolated 的，里面切回主线程再改状态。
 @MainActor
@@ -149,7 +149,8 @@ final class ERoastCentral: NSObject, ObservableObject {
     private var autoScan = false
     private var reconnectAttempts = 0
     private var pollTask: Task<Void, Never>?
-    private var timeoutTask: Task<Void, Never>?
+    private var readTimeoutTask: Task<Void, Never>?
+    private var writeTimeoutTask: Task<Void, Never>?
     private var scanTimeoutTask: Task<Void, Never>?
     private var connectTimeoutTask: Task<Void, Never>?
     private var connectAttemptID = UUID()
@@ -171,6 +172,7 @@ final class ERoastCentral: NSObject, ObservableObject {
     private var pendingRead: PendingRead?
 
     private struct PendingWrite {
+        let id: UUID
         let address: Int
         let value: UInt16
         let continuation: CheckedContinuation<Void, Error>
@@ -444,7 +446,7 @@ final class ERoastCentral: NSObject, ObservableObject {
     /// 连接过一次之后，app 启动时和回到前台时都会自己去连那一台，不用再点。
     @discardableResult
     func connectRemembered() -> Bool {
-        guard Demo.screen == nil, let central, central.state == .poweredOn,
+        guard settings.autoReconnect, Demo.screen == nil, let central, central.state == .poweredOn,
               link == .idle, !isScanning, let id = lastDeviceID else { return false }
         connect(id, automatic: true)
         return true
@@ -493,6 +495,7 @@ final class ERoastCentral: NSObject, ObservableObject {
         if let index = events.firstIndex(where: { $0.kind == kind }) {
             events.remove(at: index)
             appendLog("取消\(kind.label)的标记")
+            saveProgress(finished: false)
             return
         }
         if !isRecording { beginRecording(at: second) }
@@ -884,8 +887,10 @@ final class ERoastCentral: NSObject, ObservableObject {
     private func stopPolling() {
         pollTask?.cancel()
         pollTask = nil
-        timeoutTask?.cancel()
-        timeoutTask = nil
+        readTimeoutTask?.cancel()
+        readTimeoutTask = nil
+        writeTimeoutTask?.cancel()
+        writeTimeoutTask = nil
         failPendingRead(with: ClientError.notConnected)
         failPendingWrite(with: ClientError.notConnected)
         let writes = pendingWrites
@@ -905,8 +910,10 @@ final class ERoastCentral: NSObject, ObservableObject {
             pendingRead = PendingRead(id: id, start: start, continuation: continuation)
             stats.sent += 1
             send(Modbus.readRequest(start: start, count: count))
-            timeoutTask = Task { @MainActor [weak self] in
+            readTimeoutTask?.cancel()
+            readTimeoutTask = Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .seconds(timeout))
+                guard !Task.isCancelled else { return }
                 self?.failPendingRead(with: ClientError.timeout, id: id)
             }
         }
@@ -917,7 +924,7 @@ final class ERoastCentral: NSObject, ObservableObject {
     func writeRegister(address: Int, value: Int) async throws {
         guard value >= 0, value <= 0xFFFF else { throw ClientError.valueOutOfRange }
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            pendingWrites.append(PendingWrite(address: address, value: UInt16(value), continuation: continuation))
+            pendingWrites.append(PendingWrite(id: UUID(), address: address, value: UInt16(value), continuation: continuation))
             // 正在等应答的那一批读取让路（下一轮会接着读它），指令马上发出
             failPendingRead(with: ClientError.busy)
             Task { @MainActor [weak self] in await self?.flushWrites() }
@@ -954,19 +961,26 @@ final class ERoastCentral: NSObject, ObservableObject {
             } else {
                 write.continuation.resume(throwing: lastError)
             }
+            // 多条连续写入之间留 200 ms 间隔（与官方 app 一致），让机器状态机完成切换
+            if sent, !pendingWrites.isEmpty {
+                try? await Task.sleep(for: .milliseconds(200))
+            }
         }
     }
 
     private func sendWrite(_ write: PendingWrite) async throws {
         guard peripheral != nil, writeChar != nil else { throw ClientError.notConnected }
+        let id = UUID()
         let timeout = RegisterMap.writeTimeout
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            pendingWrite = PendingWrite(address: write.address, value: write.value, continuation: continuation)
+            pendingWrite = PendingWrite(id: id, address: write.address, value: write.value, continuation: continuation)
             stats.sent += 1
             send(Modbus.writeSingleRequest(address: write.address, value: Int(write.value)))
-            timeoutTask = Task { @MainActor [weak self] in
+            writeTimeoutTask?.cancel()
+            writeTimeoutTask = Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .seconds(timeout))
-                self?.failPendingWrite(with: ClientError.timeout)
+                guard !Task.isCancelled else { return }
+                self?.failPendingWrite(with: ClientError.timeout, id: id)
             }
         }
     }
@@ -1050,8 +1064,8 @@ final class ERoastCentral: NSObject, ObservableObject {
     private func resolvePendingRead(_ registers: [UInt16]) {
         guard let pending = pendingRead else { return }
         pendingRead = nil
-        timeoutTask?.cancel()
-        timeoutTask = nil
+        readTimeoutTask?.cancel()
+        readTimeoutTask = nil
         pending.continuation.resume(returning: registers)
     }
 
@@ -1059,6 +1073,8 @@ final class ERoastCentral: NSObject, ObservableObject {
         guard let pending = pendingRead else { return }
         if let id, pending.id != id { return }
         pendingRead = nil
+        readTimeoutTask?.cancel()
+        readTimeoutTask = nil
         if case ClientError.timeout = error { stats.timeouts += 1 }
         pending.continuation.resume(throwing: error)
     }
@@ -1067,18 +1083,21 @@ final class ERoastCentral: NSObject, ObservableObject {
         guard let pending = pendingWrite, pending.address == address else { return }
         // 设备应答回显写入值；值对不上也当作失败，避免误以为已经生效
         guard pending.value == value else {
-            failPendingWrite(with: ClientError.exception(code: 0))
+            failPendingWrite(with: ClientError.exception(code: 0), id: pending.id)
             return
         }
         pendingWrite = nil
-        timeoutTask?.cancel()
-        timeoutTask = nil
+        writeTimeoutTask?.cancel()
+        writeTimeoutTask = nil
         pending.continuation.resume()
     }
 
-    private func failPendingWrite(with error: Error) {
+    private func failPendingWrite(with error: Error, id: UUID? = nil) {
         guard let pending = pendingWrite else { return }
+        if let id, pending.id != id { return }
         pendingWrite = nil
+        writeTimeoutTask?.cancel()
+        writeTimeoutTask = nil
         pending.continuation.resume(throwing: error)
     }
 

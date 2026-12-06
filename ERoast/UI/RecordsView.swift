@@ -41,7 +41,7 @@ struct RecordsView: View {
             Text("还没有记录")
                 .font(Theme.text(14, .medium))
                 .foregroundStyle(Theme.fg)
-            Text("连上烘豆机后，计时一开始走就会自动记录；\n烘完点「保存」写下豆名和重量。")
+            Text("连上烘豆机后，计时一开始走就会自动记录；\n计时清零或标记出豆后自动保存，点进去可补充豆名和重量。")
                 .font(Theme.text(13))
                 .foregroundStyle(Theme.fg3)
                 .multilineTextAlignment(.center)

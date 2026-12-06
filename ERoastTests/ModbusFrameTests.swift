@@ -108,4 +108,13 @@ final class ModbusFrameTests: XCTestCase {
         parser.append([0x00, 0xFF, 0x02] + frame)
         XCTAssertEqual(parser.nextFrame(), frame)
     }
+
+    func testParserResyncsWhenFalseHeaderPrecedesValidFrame() {
+        let frame = readResponse(registers: [755, 1984])
+        var parser = ModbusStreamParser()
+        // 01 03 04 看起来像合法帧头（预期 9 字节），但实际只是残余字节，紧接着才是真帧
+        parser.append([0x01, 0x03, 0x04] + frame)
+        XCTAssertEqual(parser.nextFrame(), frame)
+        XCTAssertNil(parser.nextFrame())
+    }
 }

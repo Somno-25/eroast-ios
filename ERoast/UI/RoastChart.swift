@@ -220,9 +220,14 @@ struct RoastLanes: View {
         let high = values.max() ?? 0
         let margin = max((high - low) * 0.45, 1.5)
         let domain: ClosedRange<Double> = lane.range ?? (low - margin)...(high + margin)
-        let ticks: [Double] = lane.range == nil
-            ? [low, (low + high) / 2, high]
-            : [0, 50, 100]
+        let ticks: [Double]
+        if lane.range != nil {
+            ticks = [0, 50, 100]
+        } else if abs(high - low) < 0.05 {
+            ticks = [low]
+        } else {
+            ticks = [low, (low + high) / 2, high]
+        }
         return Chart {
             ForEach(lane.points) { point in
                 // 只有一个点时画不成线，画一个点

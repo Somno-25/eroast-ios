@@ -10,6 +10,8 @@ struct RoastView: View {
 
     /// 每秒跳一次，让「数据 N 秒前」保持准确
     @State private var tick = false
+    /// 正在输入的火力或风力寄存器地址（共用一个键盘「完成」按钮，避免出现两个）
+    @FocusState private var focusedPowerAddress: Int?
     private let ticker = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     private static let quickEvents: [RoastEventKind] = [.drying, .firstCrack, .firstCrackEnd, .secondCrack, .drop]
@@ -275,6 +277,16 @@ struct RoastView: View {
             }
             feedbackLine
         }
+        .toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                if focusedPowerAddress != nil {
+                    Spacer()
+                    Button("完成") {
+                        focusedPowerAddress = nil
+                    }
+                }
+            }
+        }
         .padding(.horizontal, 20)
         .padding(.top, 12)
         .padding(.bottom, 8)
@@ -332,7 +344,7 @@ struct RoastView: View {
                 stepButton("minus") {
                     central.adjust(address, name: name, byTenths: -stepTenths)
                 }
-                PowerField(address: address, name: name, value: value)
+                PowerField(address: address, name: name, value: value, focusedAddress: $focusedPowerAddress)
                 stepButton("plus") {
                     central.adjust(address, name: name, byTenths: stepTenths)
                 }
@@ -417,9 +429,11 @@ private struct PowerField: View {
     let name: String
     /// 机器上现在的值（%）
     let value: Double?
+    var focusedAddress: FocusState<Int?>.Binding
     @EnvironmentObject var central: ERoastCentral
     @State private var text = ""
-    @FocusState private var focused: Bool
+
+    private var isFocused: Bool { focusedAddress.wrappedValue == address }
 
     private static func display(_ value: Double?) -> String {
         value.map { String(format: "%.1f %%", $0) } ?? "--"
@@ -428,14 +442,14 @@ private struct PowerField: View {
     var body: some View {
         TextField("0–100", text: $text)
             .keyboardType(.decimalPad)
-            .focused($focused)
+            .focused(focusedAddress, equals: address)
             .multilineTextAlignment(.trailing)
             .font(Theme.number(15, .medium))
             .foregroundStyle(Theme.fg)
             .frame(maxWidth: .infinity)
             .onSubmit(commit)
-            .onChange(of: focused) { _, isFocused in
-                if isFocused {
+            .onChange(of: isFocused) { _, focused in
+                if focused {
                     // 开始输入时只留数字
                     text = value.map { String(format: "%.1f", $0) } ?? ""
                 } else {
@@ -444,17 +458,7 @@ private struct PowerField: View {
             }
             .onChange(of: value) { _, newValue in
                 // 没在输入时跟着机器的读数变
-                if !focused { text = Self.display(newValue) }
-            }
-            // 数字键盘没有回车键：在键盘上方放一个系统的「完成」
-            .toolbar {
-                ToolbarItemGroup(placement: .keyboard) {
-                    Spacer()
-                    Button("完成") {
-                        commit()
-                        focused = false
-                    }
-                }
+                if !isFocused { text = Self.display(newValue) }
             }
             .onAppear { text = Self.display(value) }
     }

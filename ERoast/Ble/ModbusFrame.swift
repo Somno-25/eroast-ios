@@ -146,8 +146,12 @@ struct ModbusStreamParser {
             }
             guard buffer.count >= length else { return nil }
             let frame = Array(buffer.prefix(length))
-            buffer.removeFirst(length)
-            if Modbus.crcIsValid(frame) { return frame }
+            if Modbus.crcIsValid(frame) {
+                buffer.removeFirst(length)
+                return frame
+            }
+            // CRC 不对说明这里不是真正的帧头，只丢 1 字节继续滑窗对齐，避免吞掉紧随其后的有效帧
+            buffer.removeFirst()
         }
         return nil
     }

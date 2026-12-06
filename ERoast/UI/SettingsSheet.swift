@@ -114,7 +114,7 @@ struct SettingsSheet: View {
             Text("用于 E-Meter 烘豆机的伴侣 app。通过低功耗蓝牙读取温度、计时、火力和风力，把它们画成曲线并记录下来；可以导入 Artisan 曲线，让烘豆机按曲线跟随。")
                 .font(Theme.text(13))
                 .foregroundStyle(Theme.fg2)
-            Text("启动、停止、投豆和火力、风力的调节，用的是与官方 app 一致的指令。排豆仍在机器面板上操作。")
+            Text("启动、停止、投豆、排豆和火力、风力的调节，用的是与官方 app 一致的指令。")
                 .font(Theme.text(13))
                 .foregroundStyle(Theme.fg)
         }
