@@ -41,7 +41,7 @@
 			<key>LSHandlerRank</key>
 			<string>Alternate</string>
 			<key>LSSupportsOpeningDocumentsInPlace</key>
-			<false/>
+			<true/>
 			<key>LSItemContentTypes</key>
 			<array>
 				<string>com.somno25.alog</string>
@@ -76,6 +76,11 @@
 	<array>
 		<string>bluetooth-central</string>
 	</array>
+	<!-- 让 app 的文件夹出现在「文件 → 我的 iPhone → 烘豆」里：把 .alog 拷进去就能导入 -->
+	<key>UIFileSharingEnabled</key>
+	<true/>
+	<key>UISupportsDocumentBrowser</key>
+	<false/>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 </dict>

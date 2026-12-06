@@ -1,4 +1,5 @@
 import CoreBluetooth
+import UniformTypeIdentifiers
 import Foundation
 
 struct DiscoveredDevice: Identifiable, Equatable {
@@ -177,6 +178,10 @@ final class ERoastCentral: NSObject, ObservableObject {
         }
         guard central == nil else { return }
         central = CBCentralManager(delegate: self, queue: .main)
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "--"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "--"
+        appendLog("烘豆 \(version)（build \(build)）启动")
+        importCurvesFromDocuments()
         // 上次选中的曲线还在的话，继续显示它
         if selectedCurve == nil,
            let id = UserDefaults.standard.string(forKey: ERoastConfig.selectedCurveKey).flatMap(UUID.init(uuidString:)),
@@ -498,7 +503,7 @@ final class ERoastCentral: NSObject, ObservableObject {
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         do {
             let data = try Data(contentsOf: url)
-            note("读到 \(data.count) 字节")
+            note("读到 \(data.count) 字节，文件类型 \(UTType(filenameExtension: url.pathExtension)?.identifier ?? "未知")")
             let curve = try curves.importAlog(data: data, suggestedName: url.lastPathComponent)
             if followState == .active {
                 stopFollowing()
@@ -734,9 +739,41 @@ final class ERoastCentral: NSObject, ObservableObject {
         frame.map { String(format: "%02X", $0) }.joined(separator: " ")
     }
 
+    /// 给用户看的操作记录：只记连接、导入这类关键步骤，不记每一帧的收发。
+    /// 排查问题时可以整份复制出来。
+    @Published private(set) var notes: [LogEvent] = []
+
     private func appendLog(_ text: String) {
-        log.insert(LogEvent(id: UUID(), time: Date(), text: text), at: 0)
+        let event = LogEvent(id: UUID(), time: Date(), text: text)
+        log.insert(event, at: 0)
         if log.count > 80 { log.removeLast(log.count - 80) }
+        if !text.hasPrefix("→ "), !text.hasPrefix("← ") {
+            notes.insert(event, at: 0)
+            if notes.count > 200 { notes.removeLast(notes.count - 200) }
+        }
+    }
+
+    /// 把 app 自己文件夹（「文件 → 我的 iPhone → 烘豆」）里的 .alog 全部导入。
+    /// 这条路不经过系统的文件选择器，选择器里选不了文件时可以用它。
+    func importCurvesFromDocuments() {
+        let manager = FileManager.default
+        let documents = manager.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        guard let names = try? manager.contentsOfDirectory(atPath: documents.path) else { return }
+        let alogs = names.filter { $0.lowercased().hasSuffix(".alog") }
+        guard !alogs.isEmpty else { return }
+        let importedFolder = documents.appendingPathComponent("已导入", isDirectory: true)
+        try? manager.createDirectory(at: importedFolder, withIntermediateDirectories: true)
+        for name in alogs {
+            let url = documents.appendingPathComponent(name)
+            appendLog("在 app 的文件夹里找到 \(name)")
+            let error = importCurve(at: url)
+            if error == nil {
+                // 挪进「已导入」，下次不再重复导入
+                let target = importedFolder.appendingPathComponent(name)
+                try? manager.removeItem(at: target)
+                try? manager.moveItem(at: url, to: target)
+            }
+        }
     }
 
     // MARK: - 收到数据

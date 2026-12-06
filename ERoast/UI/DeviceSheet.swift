@@ -152,11 +152,24 @@ struct DeviceSheet: View {
 
     // MARK: - 诊断
 
+    /// 暂停通讯记录时显示的那一份；nil 表示跟着实时更新
+    @State private var frozenLog: [LogEvent]?
+    @State private var copied = false
+
     private var diagnostics: some View {
         VStack(alignment: .leading, spacing: 20) {
+            notesSection
             DisclosureSection("通讯记录", expanded: true) {
-                VStack(alignment: .leading, spacing: 5) {
-                    ForEach(central.log.prefix(40)) { event in
+                VStack(alignment: .leading, spacing: 8) {
+                    // 连着烘豆机时每一帧都在往里加，记录会不停往上跳；可以暂停下来慢慢看
+                    Button(frozenLog == nil ? "暂停刷新" : "继续刷新") {
+                        frozenLog = frozenLog == nil ? central.log : nil
+                    }
+                    .font(Theme.text(12, .medium))
+                    .foregroundStyle(Theme.fg)
+                    .buttonStyle(.plain)
+                    let events = frozenLog ?? central.log
+                    ForEach(events.prefix(40)) { event in
                         HStack(alignment: .firstTextBaseline, spacing: 10) {
                             Text(Self.timeFormatter.string(from: event.time))
                                 .foregroundStyle(Theme.fg3)
@@ -165,7 +178,7 @@ struct DeviceSheet: View {
                         }
                         .font(Theme.number(11))
                     }
-                    if central.log.isEmpty {
+                    if events.isEmpty {
                         Text("还没有通讯记录")
                             .font(Theme.text(12))
                             .foregroundStyle(Theme.fg3)
@@ -181,6 +194,47 @@ struct DeviceSheet: View {
                 .font(Theme.text(12))
                 .foregroundStyle(Theme.fg3)
         }
+    }
+
+    /// 操作记录：只记连接、导入这些关键步骤，可以整份复制出来
+    private var notesSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                SectionTitle(title: "操作记录", trailing: "\(central.notes.count) 条")
+                Button(copied ? "已复制" : "复制") {
+                    UIPasteboard.general.string = lines(central.notes)
+                    copied = true
+                    Task {
+                        try? await Task.sleep(for: .seconds(2))
+                        copied = false
+                    }
+                }
+                .font(Theme.text(12, .medium))
+                .foregroundStyle(Theme.fg)
+                .buttonStyle(.plain)
+                .disabled(central.notes.isEmpty)
+            }
+            Text("记录导入、连接这些关键步骤。遇到问题时点「复制」，把内容发出来。")
+                .font(Theme.text(11))
+                .foregroundStyle(Theme.fg3)
+            ForEach(central.notes.prefix(30)) { event in
+                Text(event.text)
+                    .font(Theme.text(12))
+                    .foregroundStyle(Theme.fg2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if central.notes.isEmpty {
+                Text("还没有记录")
+                    .font(Theme.text(12))
+                    .foregroundStyle(Theme.fg3)
+            }
+        }
+    }
+
+    private func lines(_ events: [LogEvent]) -> String {
+        events.reversed()
+            .map { "\(Self.timeFormatter.string(from: $0.time))  \($0.text)" }
+            .joined(separator: "\n")
     }
 
     private var registerGrid: some View {
