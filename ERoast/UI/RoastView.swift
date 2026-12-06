@@ -423,41 +423,37 @@ private struct PowerField: View {
     }
 
     var body: some View {
-        HStack(spacing: 4) {
-            TextField("0–100", text: $text)
-                .keyboardType(.decimalPad)
-                .focused($focused)
-                .multilineTextAlignment(.trailing)
-                .font(Theme.number(15, .medium))
-                .foregroundStyle(Theme.fg)
-                .frame(maxWidth: .infinity)
-                .onSubmit(commit)
-                .onChange(of: focused) { _, isFocused in
-                    if isFocused {
-                        // 开始输入时只留数字
-                        text = value.map { String(format: "%.1f", $0) } ?? ""
-                    } else {
+        TextField("0–100", text: $text)
+            .keyboardType(.decimalPad)
+            .focused($focused)
+            .multilineTextAlignment(.trailing)
+            .font(Theme.number(15, .medium))
+            .foregroundStyle(Theme.fg)
+            .frame(maxWidth: .infinity)
+            .onSubmit(commit)
+            .onChange(of: focused) { _, isFocused in
+                if isFocused {
+                    // 开始输入时只留数字
+                    text = value.map { String(format: "%.1f", $0) } ?? ""
+                } else {
+                    commit()
+                }
+            }
+            .onChange(of: value) { _, newValue in
+                // 没在输入时跟着机器的读数变
+                if !focused { text = Self.display(newValue) }
+            }
+            // 数字键盘没有回车键：在键盘上方放一个系统的「完成」
+            .toolbar {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("完成") {
                         commit()
+                        focused = false
                     }
                 }
-                .onChange(of: value) { _, newValue in
-                    // 没在输入时跟着机器的读数变
-                    if !focused { text = Self.display(newValue) }
-                }
-            if focused {
-                Button("确定") {
-                    commit()
-                    focused = false
-                }
-                .font(Theme.text(12, .medium))
-                .foregroundStyle(Theme.bg)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(Capsule().fill(Theme.fg))
-                .buttonStyle(PressFeedback())
             }
-        }
-        .onAppear { text = Self.display(value) }
+            .onAppear { text = Self.display(value) }
     }
 
     private func commit() {

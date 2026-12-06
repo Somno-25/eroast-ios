@@ -459,14 +459,20 @@ final class ERoastCentral: NSObject, ObservableObject {
         return lastDeviceName
     }
 
+    /// 这一锅按着烘的那条曲线；记录用它当名称
+    private var recordCurveID: UUID?
+
     /// 正在记录的这一锅
     private func makeRecord(finished: Bool) -> RoastRecord {
-        RoastRecord(id: recordID,
-                    startedAt: recordStartedAt ?? Date(),
-                    deviceName: connectedName,
-                    samples: samples,
-                    events: events,
-                    finished: finished)
+        // 跟着曲线烘的这一锅，直接用曲线的名称当记录名称
+        let curveName = curves.curves.first { $0.id == recordCurveID }?.name
+        return RoastRecord(id: recordID,
+                           startedAt: recordStartedAt ?? Date(),
+                           deviceName: connectedName,
+                           beanName: curveName ?? "",
+                           samples: samples,
+                           events: events,
+                           finished: finished)
     }
 
     /// 界面上正在显示的这一锅（还没保存时用）
@@ -478,6 +484,7 @@ final class ERoastCentral: NSObject, ObservableObject {
         recordStartedAt = Date().addingTimeInterval(-Double(max(0, second)))
         events = []
         recordID = UUID()
+        if recordCurveID == nil { recordCurveID = followCurveID ?? selectedCurve?.id }
     }
 
     /// 标记一个事件（脱水、一爆、二爆、出豆）。同一种事件只会有一个：再点一下是取消标记。
@@ -513,6 +520,7 @@ final class ERoastCentral: NSObject, ObservableObject {
         isRecording = false
         recordingConfirmed = false
         recordStartedAt = nil
+        recordCurveID = followCurveID ?? selectedCurve?.id
         events = []
         samples = []
         rorTracker = RoRTracker()

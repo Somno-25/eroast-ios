@@ -24,30 +24,38 @@ struct RootView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            switch tab {
-            case .roast:
-                RoastView(showDevices: $showDevices, showCurves: $showCurves)
-            case .records:
-                RecordsView()
+        // 设备信息不多，做成从顶栏下面弹出的卡片，不占满整页
+        ZStack(alignment: .top) {
+            VStack(spacing: 0) {
+                header
+                switch tab {
+                case .roast:
+                    RoastView(showDevices: $showDevices, showCurves: $showCurves)
+                case .records:
+                    RecordsView()
+                }
+            }
+            .background(Theme.bg.ignoresSafeArea())
+            if showDevices {
+                // 点卡片外面收起
+                Color.black.opacity(0.25)
+                    .ignoresSafeArea()
+                    .contentShape(Rectangle())
+                    .onTapGesture { showDevices = false }
+                    .zIndex(1)
+                DeviceCard(isPresented: $showDevices)
+                    .padding(.horizontal, 20)
+                    .padding(.top, 4)
+                    .zIndex(2)
+                    .transition(.move(edge: .top).combined(with: .opacity))
             }
         }
-        .background(Theme.bg.ignoresSafeArea())
+        .animation(.easeOut(duration: 0.2), value: showDevices)
         .tint(Theme.fg)
-        // 面板用系统自带的 sheet：由系统负责盖住屏幕底部、避让键盘和文件选择器
-        .sheet(isPresented: $showDevices) {
-            DeviceSheet(isPresented: $showDevices)
-                .presentationCornerRadius(24)
-                .presentationBackground(Theme.panel)
-        }
+        // 设置和目标曲线内容多，仍然用系统自带的 sheet
         .sheet(isPresented: $showSettings) {
             SettingsSheet(isPresented: $showSettings) {
-                // 等设置面板收起后再打开设备面板；一个收起的同时打开另一个会被系统忽略
-                Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(500))
-                    showDevices = true
-                }
+                showDevices = true
             }
             .presentationCornerRadius(24)
             .presentationBackground(Theme.panel)
