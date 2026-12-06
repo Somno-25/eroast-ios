@@ -52,7 +52,7 @@ final class ImportAlogUITests: XCTestCase {
             taps += 1
             Thread.sleep(forTimeInterval: 2)
             file.tap()
-        } while !importButton.waitForExistence(timeout: 6), taps < 3
+        } while !importButton.waitForExistence(timeout: 6) && taps < 3
         print("STATE 点了 \(taps) 次；导入按钮可见=\(importButton.exists) 弹窗数=\(app.alerts.count)")
         if app.alerts.count > 0 {
             print("STATE 弹窗：\(app.alerts.firstMatch.staticTexts.allElementsBoundByIndex.map(\.label).joined(separator: " | "))")
