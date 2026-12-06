@@ -45,10 +45,13 @@
 			<key>LSItemContentTypes</key>
 			<array>
 				<string>com.somno25.alog</string>
+				<string>public.data</string>
+				<string>public.item</string>
 			</array>
 		</dict>
 	</array>
-	<key>UTImportedTypeDeclarations</key>
+	<!-- 用「导出的类型声明」：只写「导入的声明」时，真机上这个扩展名的文件会在选择器里置灰 -->
+	<key>UTExportedTypeDeclarations</key>
 	<array>
 		<dict>
 			<key>UTTypeIdentifier</key>
@@ -58,6 +61,7 @@
 			<key>UTTypeConformsTo</key>
 			<array>
 				<string>public.json</string>
+				<string>public.data</string>
 			</array>
 			<key>UTTypeTagSpecification</key>
 			<dict>

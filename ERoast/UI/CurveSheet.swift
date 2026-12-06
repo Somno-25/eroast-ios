@@ -13,6 +13,9 @@ struct CurveSheet: View {
     @State private var confirmDelete: RoastCurve?
     @State private var importError: String?
 
+    /// 系统当前给 .alog 这个扩展名对应的类型
+    private static let alogType = UTType(filenameExtension: "alog") ?? UTType(exportedAs: "com.somno25.alog")
+
     private var isReady: Bool {
         if case .ready = central.link { return true }
         return false
@@ -38,10 +41,10 @@ struct CurveSheet: View {
                 .padding(.bottom, 32)
             }
         }
-        // .alog 是系统不认识的扩展名，在「文件」里会被置灰；声明成我们自己的类型，
-        // 再放宽到任意文件，保证一定能选中
+        // .alog 在真机上可能已经被别的 app 注册成别的类型：让系统按扩展名去解析它当前对应的类型，
+        // 不写死我们自己的标识；再放宽到任意文件。
         .fileImporter(isPresented: $showImporter,
-                      allowedContentTypes: [UTType(importedAs: "com.somno25.alog"), .plainText, .json, .data, .item],
+                      allowedContentTypes: [Self.alogType, .json, .plainText, .data, .item],
                       allowsMultipleSelection: false) { result in
             // 记下选择器返回了什么，方便排查（在「设备」面板的通讯记录里）
             switch result {
