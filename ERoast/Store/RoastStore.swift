@@ -84,9 +84,10 @@ final class RoastStore: ObservableObject {
             ?? FileStore(directoryName: "Roasts", isNewer: RoastStore.newer)
         // 列表有增减时通知用到这个 store 的界面
         files.objectWillChange.sink { [weak self] _ in
-            Task { @MainActor in self?.objectWillChange.send() }
+            // 同步转发（均在 MainActor，禁止包异步 Task 导致数组变更后才发通知引发删除闪退）
+            self?.objectWillChange.send()
         }
-            .store(in: &cancellables)
+        .store(in: &cancellables)
     }
 
     var roasts: [RoastRecord] { files.items }
@@ -145,9 +146,10 @@ final class CurveStore: ObservableObject {
         files = directory.map { FileStore(directory: $0, isNewer: CurveStore.newer) }
             ?? FileStore(directoryName: "Curves", isNewer: CurveStore.newer)
         files.objectWillChange.sink { [weak self] _ in
-            Task { @MainActor in self?.objectWillChange.send() }
+            // 同步转发（均在 MainActor，禁止包异步 Task 导致数组变更后才发通知引发删除闪退）
+            self?.objectWillChange.send()
         }
-            .store(in: &cancellables)
+        .store(in: &cancellables)
     }
 
     var curves: [RoastCurve] { files.items }

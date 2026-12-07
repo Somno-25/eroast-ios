@@ -60,7 +60,8 @@ struct RecordsView: View {
                 .listRowInsets(EdgeInsets(top: 14, leading: 20, bottom: 14, trailing: 20))
             }
             .onDelete { offsets in
-                let removed = offsets.map { roasts.roasts[$0] }
+                let snapshot = roasts.roasts
+                let removed = offsets.compactMap { $0 < snapshot.count ? snapshot[$0] : nil }
                 for record in removed {
                     roasts.remove(record)
                 }
@@ -141,6 +142,7 @@ struct RoastDetailView: View {
     @State private var copiedForGemini = false
     @State private var weightInText = ""
     @State private var weightOutText = ""
+    @State private var isDeleted = false
 
     var body: some View {
         Group {
@@ -162,10 +164,17 @@ struct RoastDetailView: View {
         }
         .confirmationDialog("删除这一锅？", isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("删除", role: .destructive) {
-                if let record {
-                    roasts.remove(record)
-                }
+                isDeleted = true
+                saveTask?.cancel()
+                saveTask = nil
+                let target = record
                 dismiss()
+                if let target {
+                    // 等导航栈开始弹出后再从列表移除，避免详情页与列表同时刷新引发闪退
+                    DispatchQueue.main.async {
+                        roasts.remove(target)
+                    }
+                }
             }
         }
         .task {
@@ -178,12 +187,12 @@ struct RoastDetailView: View {
             }
         }
         .onChange(of: record) { _, newRecord in
-            guard let newRecord, roasts.item(with: recordID) != nil else { return }
+            guard !isDeleted, let newRecord, roasts.item(with: recordID) != nil else { return }
             // 防抖 400 ms，避免输入豆名/备注时每次按键都重写整份 JSON 和导出文件
             saveTask?.cancel()
             saveTask = Task {
                 try? await Task.sleep(for: .milliseconds(400))
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, !isDeleted else { return }
                 roasts.upsert(newRecord)
                 exportURLs = exportLinks(for: newRecord)
             }
@@ -191,6 +200,7 @@ struct RoastDetailView: View {
         .onDisappear {
             saveTask?.cancel()
             saveTask = nil
+            guard !isDeleted else { return }
             if let current = record, roasts.item(with: recordID) != nil {
                 roasts.upsert(current)
             }

@@ -58,8 +58,8 @@ struct RoastChart: View {
 
     private var yMax: Double {
         let top = series.flatMap(\.points).map(\.temp).max() ?? 0
-        // 向上取整到 10 ℃
-        return max(220, ((top + 10) / 10).rounded(.down) * 10)
+        // 顶部多留 ~28 ℃ 空白安全区给事件标签，曲线永远不会被文字挡住
+        return max(230, ((top + 28) / 10).rounded(.up) * 10)
     }
 
     private var selectedSample: RoastSample? {
@@ -74,46 +74,43 @@ struct RoastChart: View {
                 line(series)
             }
 
-            // 目标曲线自带的参考标记（脱水 / 一爆 / 出豆等）：标签紧跟曲线点位下方（低温时放上方），不压横轴时间刻度
+            // 目标曲线自带的参考标记：虚线上只画小灰点 + 淡竖线，文字收在顶部空白带里（不挡曲线、不压横轴）
             if let curve {
                 ForEach(Array(curve.markers.enumerated()), id: \.element.id) { index, marker in
                     if let temp = curve.target(at: marker.second) {
                         RuleMark(x: .value("参考", Double(marker.second)))
-                            .foregroundStyle(Theme.fg3.opacity(0.28))
+                            .foregroundStyle(Theme.fg3.opacity(0.24))
                             .lineStyle(StrokeStyle(lineWidth: 1, dash: [2, 3]))
                         PointMark(x: .value("参考", Double(marker.second)), y: .value("温度", temp))
                             .foregroundStyle(Theme.fg3)
-                            .symbolSize(18)
-                            .annotation(position: temp < 45 ? .top : .bottom,
-                                        alignment: .center,
-                                        spacing: index % 2 == 0 ? 4 : 16) {
+                            .symbolSize(16)
+                        PointMark(x: .value("参考", Double(marker.second)), y: .value("温度", yMax))
+                            .opacity(0)
+                            .annotation(position: .bottom, alignment: .center, spacing: index % 2 == 0 ? 1 : 12) {
                                 Text(marker.label)
                                     .font(Theme.text(9))
                                     .foregroundStyle(Theme.fg3)
-                                    .padding(.horizontal, 3)
-                                    .padding(.vertical, 1)
-                                    .background(RoundedRectangle(cornerRadius: 3).fill(Theme.bg.opacity(0.85)))
                             }
                     }
                 }
             }
 
-            // 主动标记的事件：画在豆温曲线对应的点位上，带清晰深色小标签（不再漂在图表上方外面）
+            // 主动标记的事件：豆温线上画清晰圆点，文字整齐收在顶部空白带里（不挡曲线、不漂到图外）
             ForEach(Array(events.enumerated()), id: \.element.id) { index, event in
                 RuleMark(x: .value("时间", Double(event.second)))
                     .foregroundStyle(Theme.line2)
                     .lineStyle(StrokeStyle(lineWidth: 1, dash: [2, 3]))
                 PointMark(x: .value("时间", Double(event.second)), y: .value("温度", event.beanTemp))
                     .foregroundStyle(Theme.fg)
-                    .symbolSize(26)
-                    .annotation(position: event.beanTemp > yMax - 35 ? .bottom : .top,
-                                alignment: .center,
-                                spacing: index % 2 == 0 ? 5 : 17) {
+                    .symbolSize(24)
+                PointMark(x: .value("时间", Double(event.second)), y: .value("温度", yMax))
+                    .opacity(0)
+                    .annotation(position: .bottom, alignment: .center, spacing: index % 2 == 0 ? 1 : 14) {
                         Text(event.kind.label)
                             .font(Theme.text(9, .semibold))
                             .foregroundStyle(Theme.bg)
                             .padding(.horizontal, 5)
-                            .padding(.vertical, 2)
+                            .padding(.vertical, 1.5)
                             .background(Capsule().fill(Theme.fg))
                     }
             }

@@ -174,6 +174,8 @@ final class ERoastCentral: NSObject, ObservableObject {
     private var automation = RoastAutomation()
     /// 上一次轮询看到的硬件计时 R2，用来判断计时是否在走或被清零
     private var lastObservedSecond: Int?
+    /// 已点击「排豆」但尚未点击「停止」：保留屏幕上的烘焙曲线，且不再把排豆后的余温/计时误判成新一锅
+    private var awaitingStopAfterDrop = false
 
     private var wantsConnection = false
     private var autoScan = false
@@ -568,6 +570,7 @@ final class ERoastCentral: NSObject, ObservableObject {
     private func resetRecording() {
         isRecording = false
         recordingConfirmed = false
+        awaitingStopAfterDrop = false
         recordStartedAt = nil
         recordCurveID = followCurveID ?? selectedCurve?.id
         events = []
@@ -653,10 +656,11 @@ final class ERoastCentral: NSObject, ObservableObject {
             try await self.writeRegister(address: RegisterMap.Address.stopOrDrop, value: 1)
             if self.followState == .active { self.followState = .idle }
             self.rorTakeoverActive = false
+            // 点「停止」时保存本锅（若还未保存）并清空屏幕曲线，回到待机状态
             if self.isRecording {
                 self.saveProgress(finished: true)
-                self.isRecording = false
             }
+            self.resetRecording()
             return "地址14=1，地址15=0，地址14=1"
         }
     }
@@ -671,7 +675,9 @@ final class ERoastCentral: NSObject, ObservableObject {
             if self.isRecording, !self.events.contains(where: { $0.kind == .drop }) {
                 self.markEvent(.drop)
             }
+            // 排豆后保留曲线供复盘，等用户点「停止」时再清空曲线；期间不再误判成新一锅
             self.isRecording = false
+            self.awaitingStopAfterDrop = true
             return "地址14=2"
         }
     }
@@ -1283,9 +1289,9 @@ final class ERoastCentral: NSObject, ObservableObject {
             if isHeating {
                 beginRecording(at: second)
             }
-        } else if !isRecording, second > 0, isHeating, (clockTicking || Demo.screen != nil) {
+        } else if !isRecording, !awaitingStopAfterDrop, second > 0, isHeating, (clockTicking || Demo.screen != nil) {
             // 没通过 app 点投豆（如在机器面板启动或中途打开 app）：
-            // 只有在计时确实在走且机器在加热时，才自动进入烘焙记录，避免待机残留 R2 误触发
+            // 只有在计时确实在走且机器在加热（且不是刚排豆待停机）时，才自动进入烘焙记录
             resetRecording()
             beginRecording(at: second)
         }
