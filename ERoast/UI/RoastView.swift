@@ -187,7 +187,7 @@ struct RoastView: View {
                        events: central.events,
                        height: 210)
             RoastLanes(samples: central.samples, xMax: xMax)
-            if central.isRecording || !central.events.isEmpty {
+            if isReady || !central.events.isEmpty {
                 recordingBar
             }
         }
