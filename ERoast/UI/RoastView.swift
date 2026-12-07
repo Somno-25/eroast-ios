@@ -37,7 +37,7 @@ struct RoastView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 8) {
                 readouts
                 if hasChart {
                     followBanner
@@ -47,8 +47,8 @@ struct RoastView: View {
                 }
             }
             .padding(.horizontal, 16)
-            .padding(.top, 4)
-            .padding(.bottom, 16)
+            .padding(.top, 2)
+            .padding(.bottom, 12)
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if isReady && hasChart {
@@ -66,20 +66,20 @@ struct RoastView: View {
             HStack(alignment: .center, spacing: 8) {
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
                     Text(Format.temp(telemetry?.beanTemp))
-                        .font(Theme.number(54, .light))
+                        .font(Theme.number(46, .light))
                         .foregroundStyle(Theme.fg)
                     Text("℃")
-                        .font(Theme.text(18))
+                        .font(Theme.text(16))
                         .foregroundStyle(Theme.fg3)
                 }
                 Spacer(minLength: 8)
-                VStack(alignment: .trailing, spacing: 4) {
+                VStack(alignment: .trailing, spacing: 2) {
                     HStack(alignment: .firstTextBaseline, spacing: 5) {
                         Text(central.isRecording ? "耗时" : "待机")
                             .font(Theme.text(11))
                             .foregroundStyle(Theme.fg3)
                         Text(central.isRecording ? Format.clock(telemetry?.seconds) : "--:--")
-                            .font(Theme.number(24, .medium))
+                            .font(Theme.number(22, .medium))
                             .foregroundStyle(central.isRecording ? Theme.fg : Theme.fg3)
                     }
                     HStack(spacing: 6) {
@@ -179,13 +179,13 @@ struct RoastView: View {
     // MARK: - 曲线区（方案 A：单行曲线/RoR白卡 + 大画幅主图 + 三线合一小图 + 5列事件）
 
     private var chartSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             curveAndRoRBar
             RoastChart(samples: central.samples,
                        showsTarget: settings.showsTargetLine && central.selectedCurve == nil,
                        curve: central.selectedCurve,
                        events: central.events,
-                       height: 210)
+                       height: 172)
             RoastLanes(samples: central.samples, xMax: xMax)
             if isReady || !central.events.isEmpty {
                 recordingBar
@@ -318,7 +318,7 @@ struct RoastView: View {
             }
             .foregroundStyle(event != nil ? Theme.bg : Theme.fg2)
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 8)
+            .padding(.vertical, 6)
             .background(RoundedRectangle(cornerRadius: Theme.corner, style: .continuous).fill(event != nil ? Theme.fg : Theme.fill))
             .contentShape(Rectangle())
         }
@@ -347,7 +347,7 @@ struct RoastView: View {
     // MARK: - 底部控制坞（Stitch 四胶囊 + 双白卡胶囊火风条）
 
     private var controlBar: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 CapsuleButton("启动", tint: sending("启动烘焙") ? Theme.accent : nil) {
                     central.startRoasting()
@@ -381,8 +381,8 @@ struct RoastView: View {
             }
         }
         .padding(.horizontal, 16)
-        .padding(.top, 10)
-        .padding(.bottom, 8)
+        .padding(.top, 8)
+        .padding(.bottom, 6)
         .background(alignment: .top) {
             Rectangle()
                 .fill(Theme.bg)

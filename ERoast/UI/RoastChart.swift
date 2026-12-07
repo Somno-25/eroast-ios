@@ -10,8 +10,8 @@ struct RoastChart: View {
     /// 叠加显示的目标曲线
     var curve: RoastCurve?
     var events: [RoastEvent] = []
-    /// 主页使用方案 A 大画幅（210pt）；历史详情页可按需调整
-    var height: CGFloat = 210
+    /// 主页高度（172pt）确保一屏完整放下主图 + RoR/火风小图 + 5 列事件栏 + 底部控制区
+    var height: CGFloat = 172
 
     @State private var selectedSecond: Double?
 
@@ -344,7 +344,7 @@ struct RoastLanes: View {
                     }
                 }
             }
-            .frame(height: 54)
+            .frame(height: 48)
         }
     }
 
