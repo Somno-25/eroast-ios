@@ -210,7 +210,7 @@ struct RoastDetailView: View {
     private func content(_ record: RoastRecord) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 26) {
-                RoastChart(samples: record.samples, showsTarget: true, events: record.events)
+                RoastChart(samples: record.samples, showsTarget: true, events: record.events, height: 210)
                 RoastLanes(samples: record.samples, xMax: RoastChart.xMax(samples: record.samples, curve: nil))
                 stats(record)
                 editSection(record)

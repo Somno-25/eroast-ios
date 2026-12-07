@@ -36,19 +36,29 @@ struct RoastView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 8) {
-                readouts
-                if hasChart {
+        Group {
+            if hasChart {
+                // 全屏自适应布局：主温度图自动吃满剩余纵向高度，彻底消除事件栏与底部控制区之间的大片空白
+                VStack(alignment: .leading, spacing: 10) {
+                    readouts
                     followBanner
                     chartSection
-                } else {
-                    emptyChart
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 2)
+                .padding(.bottom, 10)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        readouts
+                        emptyChart
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 4)
+                    .padding(.bottom, 16)
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 2)
-            .padding(.bottom, 12)
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if isReady && hasChart {
@@ -179,18 +189,20 @@ struct RoastView: View {
     // MARK: - 曲线区（方案 A：单行曲线/RoR白卡 + 大画幅主图 + 三线合一小图 + 5列事件）
 
     private var chartSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             curveAndRoRBar
             RoastChart(samples: central.samples,
                        showsTarget: settings.showsTargetLine && central.selectedCurve == nil,
                        curve: central.selectedCurve,
                        events: central.events,
-                       height: 172)
+                       height: nil)
+                .layoutPriority(1)
             RoastLanes(samples: central.samples, xMax: xMax)
             if isReady || !central.events.isEmpty {
                 recordingBar
             }
         }
+        .frame(maxHeight: .infinity)
     }
 
     /// 方案 A：目标曲线 + 目标 RoR 接管合为紧凑单行白卡，给主图留出最大空间

@@ -10,8 +10,8 @@ struct RoastChart: View {
     /// 叠加显示的目标曲线
     var curve: RoastCurve?
     var events: [RoastEvent] = []
-    /// 主页高度（172pt）确保一屏完整放下主图 + RoR/火风小图 + 5 列事件栏 + 底部控制区
-    var height: CGFloat = 172
+    /// 固定高度；nil 时自动撑满可用垂直空间（主页用来消除事件栏与底栏之间的空白）
+    var height: CGFloat? = 210
 
     @State private var selectedSecond: Double?
 
@@ -55,6 +55,12 @@ struct RoastChart: View {
     static func xMax(samples: [RoastSample], curve: RoastCurve?) -> Int {
         let last = max(samples.last?.second ?? 0, curve?.durationSeconds ?? 0)
         return max(120, Int((Double(last) * 1.08).rounded(.up)))
+    }
+
+    private var yMin: Double {
+        let low = series.flatMap(\.points).map(\.temp).min() ?? 0
+        guard low >= 55 else { return 0 }
+        return max(0, ((low - 15) / 10).rounded(.down) * 10)
     }
 
     private var yMax: Double {
@@ -111,7 +117,7 @@ struct RoastChart: View {
         ])
         .chartLegend(.hidden)
         .chartXScale(domain: 0...xMax)
-        .chartYScale(domain: 0...yMax)
+        .chartYScale(domain: yMin...yMax)
         .chartXAxis {
             AxisMarks(values: .automatic(desiredCount: 5)) { value in
                 AxisGridLine().foregroundStyle(Theme.line)
@@ -173,7 +179,7 @@ struct RoastChart: View {
                 }
             }
         }
-        .frame(height: height)
+        .frame(minHeight: height ?? 180, idealHeight: height, maxHeight: height ?? .infinity)
         .overlay(alignment: .topLeading) {
             if let sample = selectedSample {
                 scrubBadge(sample)
@@ -334,92 +340,138 @@ struct RoastChart: View {
     }
 }
 
-/// 温度图下面的紧凑三线合一小图卡片（Stitch 方案 A）：
-/// 升温率（映射到 0–100，满格 25 ℃/min）、火力（0–100%）、风力（0–100%）合在同一个白卡内，
-/// 省出更多垂直空间给主温度图，横轴与上方主图完全对齐。
+/// 温度图下面的双坐标系小图（Stitch 定稿版）：
+/// 1. 升温率 RoR 独立坐标系（℃/min 真实纵轴，不与百分比混排）；
+/// 2. 火力 + 风力共享 0–100% 坐标系（同量纲对照配合变化）。
 struct RoastLanes: View {
     var samples: [RoastSample]
     /// 与上面温度图共用的横轴右端
     var xMax: Int
 
-    private struct Point: Identifiable {
+    private struct RoRPoint: Identifiable {
+        let second: Double
+        let value: Double
+        var id: Int { Int(second) }
+    }
+
+    private struct PowerPoint: Identifiable {
         let second: Double
         let value: Double
         let series: String
         var id: String { "\(series)-\(Int(second))" }
     }
 
-    private var rorSeries: [(second: Int, ror: Double)] {
-        RoRTracker.series(from: samples)
+    private var rorPoints: [RoRPoint] {
+        RoRTracker.series(from: samples).map { RoRPoint(second: Double($0.second), value: $0.ror) }
     }
 
-    private var latestRoR: Double? { rorSeries.last?.ror }
-    private var latestFire: Double? { samples.last(where: { $0.firePower != nil })?.firePower }
-    private var latestWind: Double? { samples.last(where: { $0.windPower != nil })?.windPower }
-
-    private var allPoints: [Point] {
-        var list: [Point] = []
-        // 升温率按 0...25 ℃/min 映射到 0...100，负值截断在 0 便于和火风同图观察趋势
-        for item in rorSeries {
-            let scaled = min(100, max(0, item.ror * 4.0))
-            list.append(Point(second: Double(item.second), value: scaled, series: "升温率"))
-        }
+    private var powerPoints: [PowerPoint] {
+        var list: [PowerPoint] = []
+        list.reserveCapacity(samples.count * 2)
         for sample in samples {
             if let fire = sample.firePower {
-                list.append(Point(second: Double(sample.second), value: min(100, max(0, fire)), series: "火力"))
+                list.append(PowerPoint(second: Double(sample.second), value: min(100, max(0, fire)), series: "火力"))
             }
             if let wind = sample.windPower {
-                list.append(Point(second: Double(sample.second), value: min(100, max(0, wind)), series: "风力"))
+                list.append(PowerPoint(second: Double(sample.second), value: min(100, max(0, wind)), series: "风力"))
             }
         }
         return list
     }
 
+    private var latestRoR: Double? { rorPoints.last?.value }
+    private var latestFire: Double? { samples.last(where: { $0.firePower != nil })?.firePower }
+    private var latestWind: Double? { samples.last(where: { $0.windPower != nil })?.windPower }
+
+    private var rorDomainAndTicks: (ClosedRange<Double>, [Double]) {
+        let values = rorPoints.map(\.value)
+        let rawMin = values.min() ?? 0
+        let rawMax = values.max() ?? 20
+        let lo = min(0, (rawMin / 5).rounded(.down) * 5)
+        let hi = max(20, ((rawMax + 2) / 5).rounded(.up) * 5)
+        let mid = ((lo + hi) / 2).rounded()
+        return (lo...hi, [lo, mid, hi])
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 14) {
+        let (rorDomain, rorTicks) = rorDomainAndTicks
+        return VStack(alignment: .leading, spacing: 10) {
+            // 小图 1：升温率 RoR 独立坐标系（℃/min）
+            VStack(alignment: .leading, spacing: 4) {
                 legendItem("升温率", color: Theme.fg,
                            value: latestRoR.map { String(format: "%.1f", $0) } ?? "--", unit: "℃/min")
-                legendItem("火力", color: Theme.accent,
-                           value: latestFire.map { String(format: "%.0f", $0) } ?? "--", unit: "%")
-                legendItem("风力", color: Theme.green,
-                           value: latestWind.map { String(format: "%.0f", $0) } ?? "--", unit: "%")
-                Spacer(minLength: 0)
-            }
-
-            Chart(allPoints) { point in
-                LineMark(
-                    x: .value("时间", point.second),
-                    y: .value("数值", point.value),
-                    series: .value("系列", point.series)
-                )
-                .foregroundStyle(by: .value("系列", point.series))
-                .lineStyle(StrokeStyle(lineWidth: 1.5))
-                .interpolationMethod(.linear)
-            }
-            .chartForegroundStyleScale([
-                "升温率": Theme.fg,
-                "火力": Theme.accent,
-                "风力": Theme.green,
-            ])
-            .chartLegend(.hidden)
-            .chartXScale(domain: 0...xMax)
-            .chartYScale(domain: 0...100)
-            .chartXAxis(.hidden)
-            .chartYAxis {
-                AxisMarks(position: .trailing, values: [0, 100]) { value in
-                    AxisGridLine().foregroundStyle(Theme.line)
-                    AxisValueLabel {
-                        if let num = value.as(Double.self) {
-                            Text("\(Int(num))")
-                                .font(Theme.number(9))
-                                .foregroundStyle(Theme.fg3)
-                                .frame(width: 28, alignment: .trailing)
+                Chart(rorPoints) { point in
+                    if rorPoints.count == 1 {
+                        PointMark(x: .value("时间", point.second), y: .value("升温率", point.value))
+                            .foregroundStyle(Theme.fg)
+                    } else {
+                        LineMark(x: .value("时间", point.second), y: .value("升温率", point.value))
+                            .foregroundStyle(Theme.fg)
+                            .lineStyle(StrokeStyle(lineWidth: 1.5))
+                            .interpolationMethod(.linear)
+                    }
+                }
+                .chartXScale(domain: 0...xMax)
+                .chartYScale(domain: rorDomain)
+                .chartXAxis(.hidden)
+                .chartYAxis {
+                    AxisMarks(position: .trailing, values: rorTicks) { value in
+                        AxisGridLine().foregroundStyle(Theme.line)
+                        AxisValueLabel {
+                            if let num = value.as(Double.self) {
+                                Text("\(Int(num.rounded()))")
+                                    .font(Theme.number(9))
+                                    .foregroundStyle(Theme.fg3)
+                                    .frame(width: 28, alignment: .trailing)
+                            }
                         }
                     }
                 }
+                .frame(height: 54)
             }
-            .frame(height: 48)
+
+            // 小图 2：火力 + 风力共享 0–100% 坐标系
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 14) {
+                    legendItem("火力", color: Theme.accent,
+                               value: latestFire.map { String(format: "%.0f", $0) } ?? "--", unit: "%")
+                    legendItem("风力", color: Theme.green,
+                               value: latestWind.map { String(format: "%.0f", $0) } ?? "--", unit: "%")
+                    Spacer(minLength: 0)
+                }
+                Chart(powerPoints) { point in
+                    LineMark(
+                        x: .value("时间", point.second),
+                        y: .value("百分比", point.value),
+                        series: .value("系列", point.series)
+                    )
+                    .foregroundStyle(by: .value("系列", point.series))
+                    .lineStyle(StrokeStyle(lineWidth: 1.5))
+                    .interpolationMethod(.linear)
+                }
+                .chartForegroundStyleScale([
+                    "火力": Theme.accent,
+                    "风力": Theme.green,
+                ])
+                .chartLegend(.hidden)
+                .chartXScale(domain: 0...xMax)
+                .chartYScale(domain: 0...100)
+                .chartXAxis(.hidden)
+                .chartYAxis {
+                    AxisMarks(position: .trailing, values: [0, 50, 100]) { value in
+                        AxisGridLine().foregroundStyle(Theme.line)
+                        AxisValueLabel {
+                            if let num = value.as(Double.self) {
+                                Text("\(Int(num))")
+                                    .font(Theme.number(9))
+                                    .foregroundStyle(Theme.fg3)
+                                    .frame(width: 28, alignment: .trailing)
+                            }
+                        }
+                    }
+                }
+                .frame(height: 54)
+            }
         }
     }
 
