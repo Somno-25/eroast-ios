@@ -59,8 +59,8 @@ struct RoastChart: View {
 
     private var yMax: Double {
         let top = series.flatMap(\.points).map(\.temp).max() ?? 0
-        // 顶部留适度余量给斜向引线旗标
-        return max(220, ((top + 20) / 10).rounded(.up) * 10)
+        // 顶部留足 ~35 ℃ 余量，确保高温度区的一爆/出豆引线标签有舒展空间不压线
+        return max(230, ((top + 35) / 10).rounded(.up) * 10)
     }
 
     private var selectedSample: RoastSample? {
@@ -138,56 +138,34 @@ struct RoastChart: View {
                 }
             }
         }
-        // 变体 1：用精确坐标在绘图区内绘制斜向引线旗标（主动事件左上黑胶囊、参考节点右下灰字）
+        // 变体 1 + 自动防重叠排布：按时间排序并为每个标签做矩形碰撞与曲线避让
         .chartOverlay { proxy in
             GeometryReader { geo in
                 if let anchor = proxy.plotFrame {
                     let plotRect = geo[anchor]
+                    let placements = computeLabelPlacements(proxy: proxy, plotRect: plotRect)
                     ZStack(alignment: .topLeading) {
-                        // 1. 目标曲线预设节点（右下斜向引线 + 浅灰文字）
-                        if let curve {
-                            ForEach(Array(curve.markers.enumerated()), id: \.element.id) { index, marker in
-                                if let temp = curve.target(at: marker.second),
-                                   let pt = proxy.position(for: (x: Double(marker.second), y: temp)) {
-                                    let dot = CGPoint(x: plotRect.minX + pt.x, y: plotRect.minY + pt.y)
-                                    let preferLeft = pt.x > plotRect.width - 42
-                                    let dx: CGFloat = preferLeft ? -16 : 14
-                                    let dy: CGFloat = index % 2 == 0 ? 20 : 32
-                                    let end = CGPoint(
-                                        x: min(max(dot.x + dx, plotRect.minX + 22), plotRect.maxX - 22),
-                                        y: min(dot.y + dy, plotRect.maxY - 10)
-                                    )
-                                    leaderLine(from: dot, to: end, color: Theme.fg3.opacity(0.65), width: 0.8)
-                                    Text(marker.label)
-                                        .font(Theme.text(9, .medium))
-                                        .foregroundStyle(Theme.fg3)
-                                        .padding(.horizontal, 3)
-                                        .padding(.vertical, 1)
-                                        .background(RoundedRectangle(cornerRadius: 3).fill(Theme.bg.opacity(0.88)))
-                                        .position(x: end.x + (preferLeft ? -10 : 10), y: end.y + 4)
-                                }
-                            }
-                        }
-
-                        // 2. 主动标记的事件（左上斜向引线 + 深色小胶囊）
-                        ForEach(Array(events.enumerated()), id: \.element.id) { index, event in
-                            if let pt = proxy.position(for: (x: Double(event.second), y: event.beanTemp)) {
-                                let dot = CGPoint(x: plotRect.minX + pt.x, y: plotRect.minY + pt.y)
-                                let preferRight = pt.x < 46
-                                let dx: CGFloat = preferRight ? 18 : -18
-                                let dy: CGFloat = index % 2 == 0 ? -24 : -38
-                                let end = CGPoint(
-                                    x: min(max(dot.x + dx, plotRect.minX + 24), plotRect.maxX - 24),
-                                    y: max(dot.y + dy, plotRect.minY + 12)
-                                )
-                                leaderLine(from: dot, to: end, color: Theme.fg.opacity(0.75), width: 1.0)
-                                Text(event.kind.label)
+                        ForEach(placements) { item in
+                            leaderLine(from: item.dot,
+                                       to: item.center,
+                                       color: item.isPrimary ? Theme.fg.opacity(0.7) : Theme.fg3.opacity(0.6),
+                                       width: item.isPrimary ? 1.0 : 0.8)
+                            if item.isPrimary {
+                                Text(item.label)
                                     .font(Theme.text(9, .semibold))
                                     .foregroundStyle(Theme.bg)
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 2)
                                     .background(Capsule().fill(Theme.fg))
-                                    .position(x: end.x, y: end.y - 4)
+                                    .position(item.center)
+                            } else {
+                                Text(item.label)
+                                    .font(Theme.text(9, .medium))
+                                    .foregroundStyle(Theme.fg3)
+                                    .padding(.horizontal, 3)
+                                    .padding(.vertical, 1)
+                                    .background(RoundedRectangle(cornerRadius: 3).fill(Theme.bg.opacity(0.88)))
+                                    .position(item.center)
                             }
                         }
                     }
@@ -201,6 +179,103 @@ struct RoastChart: View {
                 scrubBadge(sample)
             }
         }
+    }
+
+    private struct LabelPlacement: Identifiable {
+        let id: String
+        let label: String
+        let dot: CGPoint
+        let center: CGPoint
+        let isPrimary: Bool
+    }
+
+    /// 为主动事件与目标曲线预设节点计算互不重叠、且尽量避开豆温曲线的标签坐标。
+    private func computeLabelPlacements(proxy: ChartProxy, plotRect: CGRect) -> [LabelPlacement] {
+        var placedRects: [CGRect] = []
+        var result: [LabelPlacement] = []
+
+        // 把豆温曲线采样成少量碰撞点，避免标签压住曲线本体
+        let strideStep = max(1, samples.count / 36)
+        var curvePoints: [CGPoint] = []
+        for idx in stride(from: 0, to: samples.count, by: strideStep) {
+            let s = samples[idx]
+            if let pt = proxy.position(for: (x: Double(s.second), y: s.beanTemp)) {
+                curvePoints.append(CGPoint(x: plotRect.minX + pt.x, y: plotRect.minY + pt.y))
+            }
+        }
+
+        func place(id: String, label: String, dot: CGPoint, isPrimary: Bool, candidates: [CGPoint]) {
+            let w: CGFloat = CGFloat(max(2, label.count)) * 10.5 + (isPrimary ? 14 : 8)
+            let h: CGFloat = isPrimary ? 17 : 14
+            let minX = plotRect.minX + w / 2 + 2
+            let maxX = plotRect.maxX - w / 2 - 2
+            let minY = plotRect.minY + h / 2 + 2
+            let maxY = plotRect.maxY - h / 2 - 4
+
+            var bestCenter = CGPoint(x: min(max(dot.x, minX), maxX), y: min(max(dot.y - 24, minY), maxY))
+            var bestScore = Int.max
+
+            for offset in candidates {
+                let cx = min(max(dot.x + offset.x, minX), maxX)
+                let cy = min(max(dot.y + offset.y, minY), maxY)
+                let rect = CGRect(x: cx - w / 2, y: cy - h / 2, width: w, height: h).insetBy(dx: -2, dy: -2)
+
+                let labelOverlap = placedRects.filter { $0.intersects(rect) }.count
+                let curveOverlap = curvePoints.filter { rect.contains($0) }.count
+                let dotOverlap = hypot(cx - dot.x, cy - dot.y) < 16 ? 1 : 0
+                let score = labelOverlap * 100 + curveOverlap * 15 + dotOverlap * 50
+
+                if score < bestScore {
+                    bestScore = score
+                    bestCenter = CGPoint(x: cx, y: cy)
+                    if score == 0 { break }
+                }
+            }
+
+            let finalRect = CGRect(x: bestCenter.x - w / 2, y: bestCenter.y - h / 2, width: w, height: h)
+            placedRects.append(finalRect)
+            result.append(LabelPlacement(id: id, label: label, dot: dot, center: bestCenter, isPrimary: isPrimary))
+        }
+
+        // 先排主动标记事件（优先级最高，首选左上方空旷区，靠近时自动错层）
+        let sortedEvents = events.sorted { $0.second < $1.second }
+        for event in sortedEvents {
+            guard let pt = proxy.position(for: (x: Double(event.second), y: event.beanTemp)) else { continue }
+            let dot = CGPoint(x: plotRect.minX + pt.x, y: plotRect.minY + pt.y)
+            let candidates: [CGPoint] = [
+                CGPoint(x: -22, y: -26),
+                CGPoint(x: -36, y: -42),
+                CGPoint(x: 0, y: -32),
+                CGPoint(x: -10, y: -50),
+                CGPoint(x: 24, y: -26),
+                CGPoint(x: 34, y: -44),
+                CGPoint(x: -44, y: -22),
+                CGPoint(x: 22, y: 26),
+            ]
+            place(id: "ev-\(event.id.uuidString)", label: event.kind.label, dot: dot, isPrimary: true, candidates: candidates)
+        }
+
+        // 再排目标曲线预设参考节点（首选右下方空旷区，自动避开主动事件与曲线）
+        if let curve {
+            let sortedMarkers = curve.markers.sorted { $0.second < $1.second }
+            for marker in sortedMarkers {
+                guard let temp = curve.target(at: marker.second),
+                      let pt = proxy.position(for: (x: Double(marker.second), y: temp)) else { continue }
+                let dot = CGPoint(x: plotRect.minX + pt.x, y: plotRect.minY + pt.y)
+                let candidates: [CGPoint] = [
+                    CGPoint(x: 20, y: 22),
+                    CGPoint(x: 32, y: 38),
+                    CGPoint(x: 0, y: 28),
+                    CGPoint(x: -20, y: 24),
+                    CGPoint(x: 16, y: 50),
+                    CGPoint(x: -26, y: 40),
+                    CGPoint(x: 24, y: -22),
+                ]
+                place(id: "mk-\(marker.id)", label: marker.label, dot: dot, isPrimary: false, candidates: candidates)
+            }
+        }
+
+        return result
     }
 
     private func leaderLine(from start: CGPoint, to end: CGPoint, color: Color, width: CGFloat) -> some View {

@@ -366,9 +366,7 @@ struct RoastView: View {
                 powerControl("火力", address: RegisterMap.Address.firePower, stepTenths: 50)
                 powerControl("风力", address: RegisterMap.Address.windPower, stepTenths: 10)
             }
-            if central.controlFeedback != nil {
-                feedbackLine
-            }
+            feedbackLine
         }
         .toolbar {
             ToolbarItemGroup(placement: .keyboard) {
@@ -427,32 +425,32 @@ struct RoastView: View {
         return feedback.text.hasPrefix(prefix)
     }
 
-    @ViewBuilder
     private var feedbackLine: some View {
-        if let feedback = central.controlFeedback {
-            HStack(spacing: 6) {
-                switch feedback.state {
-                case .sending:
-                    ProgressView()
-                        .scaleEffect(0.6)
-                        .frame(width: 12, height: 12)
-                    Text("正在发送「\(feedback.text)」…")
-                case .ok:
-                    Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(Theme.green)
-                    Text(feedback.text)
-                case .failed:
-                    Image(systemName: "exclamationmark.circle.fill")
-                        .foregroundStyle(Theme.red)
-                    Text(feedback.text)
-                }
+        let feedback = central.controlFeedback
+        return HStack(spacing: 6) {
+            switch feedback?.state {
+            case .sending:
+                ProgressView()
+                    .scaleEffect(0.6)
+                    .frame(width: 12, height: 12)
+                Text("正在发送「\(feedback?.text ?? "")」…")
+            case .ok:
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundStyle(Theme.green)
+                Text(feedback?.text ?? "")
+            case .failed:
+                Image(systemName: "exclamationmark.circle.fill")
+                    .foregroundStyle(Theme.red)
+                Text(feedback?.text ?? "")
+            case nil:
+                Text(" ")
             }
-            .font(Theme.text(11))
-            .foregroundStyle(feedback.state == .failed ? Theme.red : Theme.fg3)
-            .lineLimit(1)
-            .frame(height: 15, alignment: .leading)
-            .animation(.easeInOut(duration: 0.2), value: feedback)
         }
+        .font(Theme.text(11))
+        .foregroundStyle(feedback?.state == .failed ? Theme.red : Theme.fg3)
+        .lineLimit(1)
+        .frame(height: 15, alignment: .leading)
+        .animation(.easeInOut(duration: 0.2), value: feedback)
     }
 }
 
