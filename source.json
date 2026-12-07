@@ -12,12 +12,20 @@
       "localizedDescription": "通过低功耗蓝牙读取 E-Meter 烘豆机的温度、计时、火力和风力，实时画成曲线，自动记录每一锅并可标记一爆、二爆，导出 Artisan .alog。可以导入 Artisan 曲线，让烘豆机按曲线跟随（默认只读取，需要在设置里允许发送指令）。",
       "iconURL": "https://raw.githubusercontent.com/Somno-25/eroast-ios/source/icon.png",
       "tintColor": "8C5A2B",
-      "version": "0.7.2",
-      "versionDate": "2026-12-07T08:32:18Z",
+      "version": "0.7.3",
+      "versionDate": "2026-12-07T08:33:53Z",
       "versionDescription": "烘豆 ERoast 未签名 IPA（本地 WSL Release 编译，用 Sideloadly / 自签源安装）。",
-      "downloadURL": "https://github.com/Somno-25/eroast-ios/releases/download/v0.7.2.81/ERoast-v0.7.2.81-unsigned.ipa",
-      "size": 680509,
+      "downloadURL": "https://github.com/Somno-25/eroast-ios/releases/download/v0.7.3.82/ERoast-v0.7.3.82-unsigned.ipa",
+      "size": 680522,
       "versions": [
+        {
+          "version": "0.7.3",
+          "buildVersion": "82",
+          "date": "2026-12-07T08:33:53Z",
+          "localizedDescription": "烘豆 ERoast 未签名 IPA（本地 WSL Release 编译，用 Sideloadly / 自签源安装）。",
+          "downloadURL": "https://github.com/Somno-25/eroast-ios/releases/download/v0.7.3.82/ERoast-v0.7.3.82-unsigned.ipa",
+          "size": 680522
+        },
         {
           "version": "0.7.2",
           "buildVersion": "81",
@@ -57,14 +65,6 @@
           "localizedDescription": "烘豆 ERoast 未签名 IPA（本地 WSL Release 编译，用 Sideloadly / 自签源安装）。",
           "downloadURL": "https://github.com/Somno-25/eroast-ios/releases/download/v0.6.3.77/ERoast-v0.6.3.77-unsigned.ipa",
           "size": 680017
-        },
-        {
-          "version": "0.6.2",
-          "buildVersion": "76",
-          "date": "2026-12-07T07:41:31Z",
-          "localizedDescription": "烘豆 ERoast 未签名 IPA（用 Sideloadly + Apple ID 自签安装）。",
-          "downloadURL": "https://github.com/Somno-25/eroast-ios/releases/download/v0.6.2.76/ERoast-v0.6.2.76-unsigned.ipa",
-          "size": 742317
         }
       ]
     }
