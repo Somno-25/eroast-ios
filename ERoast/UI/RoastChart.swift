@@ -74,21 +74,26 @@ struct RoastChart: View {
                 line(series)
             }
 
-            // 目标曲线自带的参考标记（脱水 / 一爆 / 出豆等）：画在虚线上 + 底部灰字，与上方实时标记区分
+            // 目标曲线自带的参考标记（脱水 / 一爆 / 出豆等）：标签紧跟曲线点位下方（低温时放上方），不压横轴时间刻度
             if let curve {
                 ForEach(Array(curve.markers.enumerated()), id: \.element.id) { index, marker in
                     if let temp = curve.target(at: marker.second) {
                         RuleMark(x: .value("参考", Double(marker.second)))
                             .foregroundStyle(Theme.fg3.opacity(0.28))
                             .lineStyle(StrokeStyle(lineWidth: 1, dash: [2, 3]))
-                            .annotation(position: .bottom, alignment: .center, spacing: index % 2 == 0 ? 2 : 12) {
-                                Text(marker.label)
-                                    .font(Theme.text(9))
-                                    .foregroundStyle(Theme.fg3)
-                            }
                         PointMark(x: .value("参考", Double(marker.second)), y: .value("温度", temp))
                             .foregroundStyle(Theme.fg3)
                             .symbolSize(18)
+                            .annotation(position: temp < 45 ? .top : .bottom,
+                                        alignment: .center,
+                                        spacing: index % 2 == 0 ? 4 : 16) {
+                                Text(marker.label)
+                                    .font(Theme.text(9))
+                                    .foregroundStyle(Theme.fg3)
+                                    .padding(.horizontal, 3)
+                                    .padding(.vertical, 1)
+                                    .background(RoundedRectangle(cornerRadius: 3).fill(Theme.bg.opacity(0.85)))
+                            }
                     }
                 }
             }
