@@ -991,27 +991,39 @@ final class ERoastCentral: NSObject, ObservableObject {
 
     // MARK: - 轮询
 
+    /// 有写请求排队后需要立即读一次静态参数（如写入 PID 参数后）
+    private var needsConfigRefresh = true
+
     private func startPolling() {
         stopPolling()
+        needsConfigRefresh = true
         let connectedAt = Date()
         pollTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            // 按批轮流读。读到哪一批就记到哪一批：中间插进控制指令时，下一轮从下一批接着读
-            var index = 0
+            var cycle = 0
             while !Task.isCancelled {
-                await self.waitWrites()
-                let batch = RegisterMap.batches[index]
-                do {
-                    let values = try await self.readRegisters(start: batch.start, count: batch.count)
-                    for (offset, value) in values.enumerated() {
-                        self.registers[batch.start + offset] = value
+                // 静态配置寄存器（R16–R29）只在刚连上、刚改完参数或每 10 轮读一次，
+                // 其余时间专心轮询实时寄存器（R2–R15），蓝牙空口占用减半，按钮几乎零冲突
+                let includeConfig = self.needsConfigRefresh || (cycle % 10 == 0)
+                self.needsConfigRefresh = false
+                let roundBatches = includeConfig ? RegisterMap.batches : RegisterMap.liveBatches
+                for (i, batch) in roundBatches.enumerated() {
+                    if Task.isCancelled { break }
+                    await self.waitWrites()
+                    if Task.isCancelled { break }
+                    do {
+                        let values = try await self.readRegisters(start: batch.start, count: batch.count)
+                        for (offset, value) in values.enumerated() {
+                            self.registers[batch.start + offset] = value
+                        }
+                        self.consumeTelemetry()
+                    } catch {
+                        // 超时或异常应答：跳过这一批，下一轮再读
                     }
-                    self.consumeTelemetry()
-                } catch {
-                    // 超时或异常应答（包括给控制指令让路）：跳过这一批，下一轮再读
+                    let isLast = i == roundBatches.count - 1
+                    await self.pause(isLast ? RegisterMap.cycleGap : RegisterMap.batchGap)
                 }
-                index = (index + 1) % RegisterMap.batches.count
-                await self.pause(index == 0 ? RegisterMap.cycleGap : RegisterMap.batchGap)
+                cycle += 1
             }
         }
         // 心跳检测（与官方 app 一致）：每 5 秒检查一次，超过 20 秒没有收到任何通知就断开并按设置重连
@@ -1086,13 +1098,27 @@ final class ERoastCentral: NSObject, ObservableObject {
     }
 
     /// 写一个寄存器，等待设备原样回显后才返回。
-    /// 写入不排队等下一轮轮询：点一下就发，正在等应答的那一批读取会让路。
+    /// - 同一可覆盖寄存器（火力/风力/目标温）连点时自动合并队列，直接发最终目标值；
+    /// - 不粗暴打断正在回复的 FC03 读帧，避免半双工 Modbus 串口撞包导致 2 秒超时。
     func writeRegister(address: Int, value: Int) async throws {
         guard value >= 0, value <= 0xFFFF else { throw ClientError.valueOutOfRange }
+        let coalescable = address == RegisterMap.Address.firePower
+            || address == RegisterMap.Address.windPower
+            || address == RegisterMap.Address.targetTemp
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            if coalescable {
+                // 把队列里尚未发出的同地址旧写入合并掉，连点 +5% 只发最终值
+                var kept: [PendingWrite] = []
+                for queued in pendingWrites {
+                    if queued.address == address {
+                        queued.continuation.resume()
+                    } else {
+                        kept.append(queued)
+                    }
+                }
+                pendingWrites = kept
+            }
             pendingWrites.append(PendingWrite(id: UUID(), address: address, value: UInt16(value), continuation: continuation))
-            // 正在等应答的那一批读取让路（下一轮会接着读它），指令马上发出
-            failPendingRead(with: ClientError.busy)
             Task { @MainActor [weak self] in await self?.flushWrites() }
         }
     }
@@ -1104,6 +1130,20 @@ final class ERoastCentral: NSObject, ObservableObject {
         guard !isFlushing else { return }
         isFlushing = true
         defer { isFlushing = false }
+
+        // 若正好有一条 FC03 读帧在途，先礼让最多 250 ms 等它回完包，避免半双工串口撞包丢帧
+        if pendingRead != nil {
+            for _ in 0..<25 {
+                if pendingRead == nil { break }
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            if pendingRead != nil {
+                failPendingRead(with: ClientError.busy)
+            }
+            // 给从站留 30 ms 总线静默间隔
+            try? await Task.sleep(for: .milliseconds(30))
+        }
+
         while let write = pendingWrites.first {
             pendingWrites.removeFirst()
             var sent = false
@@ -1118,18 +1158,19 @@ final class ERoastCentral: NSObject, ObservableObject {
                     // 已经断开就不必重试了
                     if case ClientError.notConnected = error { break }
                     if attempt < RegisterMap.writeRetries {
-                        try? await Task.sleep(for: .milliseconds(200))
+                        try? await Task.sleep(for: .milliseconds(100))
                     }
                 }
             }
             if sent {
+                if write.address >= 16 { needsConfigRefresh = true }
                 write.continuation.resume()
             } else {
                 write.continuation.resume(throwing: lastError)
             }
-            // 多条连续写入之间留 200 ms 间隔（与官方 app 一致），让机器状态机完成切换
+            // 多条连续写入之间留 100 ms 间隔，既让机器状态机完成切换，又保持手感跟手
             if sent, !pendingWrites.isEmpty {
-                try? await Task.sleep(for: .milliseconds(200))
+                try? await Task.sleep(for: .milliseconds(100))
             }
         }
     }
@@ -1155,10 +1196,11 @@ final class ERoastCentral: NSObject, ObservableObject {
         guard let peripheral, let writeChar else { return }
         appendLog("→ " + Self.hex(frame))
         let data = Data(frame)
-        if writeChar.properties.contains(.write) {
-            peripheral.writeValue(data, for: writeChar, type: .withResponse)
-        } else {
+        // Modbus RTU 已有应用层回显确认，优先用 writeWithoutResponse 省掉一层 BLE 写应答往返延迟
+        if writeChar.properties.contains(.writeWithoutResponse) {
             peripheral.writeValue(data, for: writeChar, type: .withoutResponse)
+        } else {
+            peripheral.writeValue(data, for: writeChar, type: .withResponse)
         }
     }
 
@@ -1255,6 +1297,15 @@ final class ERoastCentral: NSObject, ObservableObject {
         pendingWrite = nil
         writeTimeoutTask?.cancel()
         writeTimeoutTask = nil
+        // 设备已回显确认：立即把新值同步到寄存器表并刷新界面，不等下一轮轮询回读
+        if address == RegisterMap.Address.firePower
+            || address == RegisterMap.Address.windPower
+            || address == RegisterMap.Address.targetTemp
+            || address == RegisterMap.Address.pid {
+            registers[address] = value
+            commandValues[address] = nil
+            telemetry = Telemetry(registers: registers, temperatureOffset: currentOffset)
+        }
         pending.continuation.resume()
     }
 

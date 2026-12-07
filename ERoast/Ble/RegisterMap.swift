@@ -25,26 +25,31 @@ enum RegisterMap {
         let count: Int
     }
 
-    /// 官方 app 的轮询分批：R2–R8、R9–R15、R16–R22、R23–R29。
-    static let batches: [Batch] = [
+    /// 官方 app 的轮询分批：R2–R8、R9–R15（实时数据）、R16–R22、R23–R29（静态参数）。
+    static let liveBatches: [Batch] = [
         Batch(start: 2, count: 7),
         Batch(start: 9, count: 7),
+    ]
+
+    static let configBatches: [Batch] = [
         Batch(start: 16, count: 7),
         Batch(start: 23, count: 7),
     ]
+
+    static let batches: [Batch] = liveBatches + configBatches
 
     static let registerCount = 30
 
     /// 火力、风力寄存器的上限：×0.1 %，即 100.0 %（与官方 app 的 0–100 范围一致）
     static let powerLimit = 1000
 
-    /// 批与批之间、一轮结束后的间隔（纳秒）。官方为 200 ms / 300 ms。
-    static let batchGap: UInt64 = 200_000_000
-    static let cycleGap: UInt64 = 300_000_000
+    /// 批与批之间、一轮结束后的间隔（纳秒）。缩短空等让实时读数和按钮响应都更快。
+    static let batchGap: UInt64 = 120_000_000
+    static let cycleGap: UInt64 = 200_000_000
 
-    /// 等待应答的时间。官方是 300 ms；iOS 上连接间隔可能更长，放宽到 1 s。
-    static let readTimeout: TimeInterval = 1.0
-    static let writeTimeout: TimeInterval = 2.0
+    /// 等待应答的时间：单帧 BLE-UART 正常 40–120 ms，0.7 s 足够且丢包时能快速重试。
+    static let readTimeout: TimeInterval = 0.8
+    static let writeTimeout: TimeInterval = 0.7
     static let writeRetries = 2
 }
 
