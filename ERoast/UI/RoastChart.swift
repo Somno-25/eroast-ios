@@ -1,14 +1,17 @@
 import Charts
 import SwiftUI
 
-/// 温度曲线：豆温实线，可以叠加目标曲线虚线、机器设定的目标温度虚线和事件标记。
-/// 按住曲线拖动可以查看任意一秒的豆温、目标温、火力和风力。
+/// 温度曲线（Stitch 方案 A 大画幅白卡 + 变体 1 上下斜向引线旗标）：
+/// - 豆温实线 + 目标曲线虚线 + 主动事件左上深色引线胶囊 + 预设节点右下浅灰引线标签；
+/// - 按住曲线拖动可以查看任意一秒的豆温、目标温、事件、火力和风力。
 struct RoastChart: View {
     var samples: [RoastSample]
     var showsTarget = true
     /// 叠加显示的目标曲线
     var curve: RoastCurve?
     var events: [RoastEvent] = []
+    /// 主页使用方案 A 大画幅（210pt）；历史详情页可按需调整
+    var height: CGFloat = 210
 
     @State private var selectedSecond: Double?
 
@@ -25,7 +28,6 @@ struct RoastChart: View {
         var id: String { name }
     }
 
-    /// 每条线是一个独立的系列。逐点画线段而不分系列的话，Charts 会把前一条线的末尾和后一条线的开头连起来。
     private var series: [Series] {
         var list: [Series] = []
         if let curve {
@@ -50,7 +52,6 @@ struct RoastChart: View {
     }
 
     /// 时间轴的右端：曲线和记录里较晚的那个，再多留约 8%，最后一个刻度的文字不会被截断。
-    /// 温度图和下面的小图共用它，上下才对得齐。
     static func xMax(samples: [RoastSample], curve: RoastCurve?) -> Int {
         let last = max(samples.last?.second ?? 0, curve?.durationSeconds ?? 0)
         return max(120, Int((Double(last) * 1.08).rounded(.up)))
@@ -58,8 +59,8 @@ struct RoastChart: View {
 
     private var yMax: Double {
         let top = series.flatMap(\.points).map(\.temp).max() ?? 0
-        // 向上取整到 10 ℃
-        return max(220, ((top + 10) / 10).rounded(.up) * 10)
+        // 顶部留适度余量给斜向引线旗标
+        return max(220, ((top + 20) / 10).rounded(.up) * 10)
     }
 
     private var selectedSample: RoastSample? {
@@ -69,101 +70,145 @@ struct RoastChart: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Chart {
-                ForEach(series) { series in
-                    line(series)
-                }
-
-                // 目标曲线参考节点：只画极淡竖虚线 + 灰色小圆点，不在图内叠文字
-                if let curve {
-                    ForEach(curve.markers) { marker in
-                        if let temp = curve.target(at: marker.second) {
-                            RuleMark(x: .value("参考", Double(marker.second)))
-                                .foregroundStyle(Theme.fg3.opacity(0.22))
-                                .lineStyle(StrokeStyle(lineWidth: 1, dash: [2, 3]))
-                            PointMark(x: .value("参考", Double(marker.second)), y: .value("温度", temp))
-                                .foregroundStyle(Theme.fg3)
-                                .symbolSize(20)
-                        }
-                    }
-                }
-
-                // 主动标记的事件：竖虚线 + 豆温线上的高对比实心圆点（文字由下方事件栏与拖动查点展示）
-                ForEach(events) { event in
-                    RuleMark(x: .value("时间", Double(event.second)))
-                        .foregroundStyle(Theme.line2)
-                        .lineStyle(StrokeStyle(lineWidth: 1, dash: [2, 3]))
-                    PointMark(x: .value("时间", Double(event.second)), y: .value("温度", event.beanTemp))
-                        .foregroundStyle(Theme.fg)
-                        .symbolSize(34)
-                }
-
-                // 手指按住拖动查点：竖线 + 豆温圆点
-                if let sample = selectedSample {
-                    RuleMark(x: .value("选中", Double(sample.second)))
-                        .foregroundStyle(Theme.fg2.opacity(0.45))
-                        .lineStyle(StrokeStyle(lineWidth: 1))
-                    PointMark(x: .value("选中", Double(sample.second)), y: .value("温度", sample.beanTemp))
-                        .foregroundStyle(Theme.accent)
-                        .symbolSize(40)
-                }
+        Chart {
+            ForEach(series) { series in
+                line(series)
             }
-            .chartXSelection(value: $selectedSecond)
-            .chartForegroundStyleScale([
-                "豆温": Theme.accent,
-                "目标曲线": Theme.fg3.opacity(0.7),
-                "目标": Theme.fg3.opacity(0.8),
-            ])
-            .chartLegend(.hidden)
-            .chartXScale(domain: 0...xMax)
-            .chartYScale(domain: 0...yMax)
-            // 刻度让 Charts 按数量自己挑，范围再大也不会挤在一起
-            .chartXAxis {
-                AxisMarks(values: .automatic(desiredCount: 5)) { value in
-                    AxisGridLine().foregroundStyle(Theme.line)
-                    AxisValueLabel {
-                        if let second = value.as(Int.self) {
-                            Text(Format.clock(second))
-                                .font(Theme.number(10))
-                                .foregroundStyle(Theme.fg3)
-                                .fixedSize()
-                        }
+
+            // 目标曲线预设参考点：虚线上的浅灰圆点
+            if let curve {
+                ForEach(curve.markers) { marker in
+                    if let temp = curve.target(at: marker.second) {
+                        PointMark(x: .value("参考", Double(marker.second)), y: .value("温度", temp))
+                            .foregroundStyle(Theme.fg3)
+                            .symbolSize(18)
                     }
                 }
             }
-            .chartYAxis {
-                AxisMarks(position: .trailing, values: .automatic(desiredCount: 5)) { value in
-                    AxisGridLine().foregroundStyle(Theme.line)
-                    AxisValueLabel {
-                        if let temp = value.as(Double.self) {
-                            Text("\(Int(temp.rounded()))")
-                                .font(Theme.number(10))
-                                .foregroundStyle(Theme.fg3)
-                                .frame(width: 28, alignment: .trailing)
-                        }
-                    }
-                }
-            }
-            .frame(height: 164)
-            .overlay(alignment: .topLeading) {
-                if let sample = selectedSample {
-                    scrubBadge(sample)
-                }
+
+            // 主动标记的事件：豆温线上的高对比深色圆点
+            ForEach(events) { event in
+                PointMark(x: .value("时间", Double(event.second)), y: .value("温度", event.beanTemp))
+                    .foregroundStyle(Theme.fg)
+                    .symbolSize(28)
             }
 
-            // 目标曲线自带的参考节点：收在图下极简一行，绝不与曲线或圆点重合
-            if let curve, !curve.markers.isEmpty {
-                let summary = curve.markers
-                    .map { "\($0.label) \(Format.clock($0.second))" }
-                    .joined(separator: " · ")
-                Text("参考节点 · \(summary)")
-                    .font(Theme.number(10))
-                    .foregroundStyle(Theme.fg3)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+            // 手指按住拖动查点：竖线 + 强调色圆点
+            if let sample = selectedSample {
+                RuleMark(x: .value("选中", Double(sample.second)))
+                    .foregroundStyle(Theme.fg2.opacity(0.45))
+                    .lineStyle(StrokeStyle(lineWidth: 1))
+                PointMark(x: .value("选中", Double(sample.second)), y: .value("温度", sample.beanTemp))
+                    .foregroundStyle(Theme.accent)
+                    .symbolSize(40)
             }
         }
+        .chartXSelection(value: $selectedSecond)
+        .chartForegroundStyleScale([
+            "豆温": Theme.accent,
+            "目标曲线": Theme.fg3.opacity(0.7),
+            "目标": Theme.fg3.opacity(0.8),
+        ])
+        .chartLegend(.hidden)
+        .chartXScale(domain: 0...xMax)
+        .chartYScale(domain: 0...yMax)
+        .chartXAxis {
+            AxisMarks(values: .automatic(desiredCount: 5)) { value in
+                AxisGridLine().foregroundStyle(Theme.line)
+                AxisValueLabel {
+                    if let second = value.as(Int.self) {
+                        Text(Format.clock(second))
+                            .font(Theme.number(10))
+                            .foregroundStyle(Theme.fg3)
+                            .fixedSize()
+                    }
+                }
+            }
+        }
+        .chartYAxis {
+            AxisMarks(position: .trailing, values: .automatic(desiredCount: 5)) { value in
+                AxisGridLine().foregroundStyle(Theme.line)
+                AxisValueLabel {
+                    if let temp = value.as(Double.self) {
+                        Text("\(Int(temp.rounded()))")
+                            .font(Theme.number(10))
+                            .foregroundStyle(Theme.fg3)
+                            .frame(width: 28, alignment: .trailing)
+                    }
+                }
+            }
+        }
+        // 变体 1：用精确坐标在绘图区内绘制斜向引线旗标（主动事件左上黑胶囊、参考节点右下灰字）
+        .chartOverlay { proxy in
+            GeometryReader { geo in
+                if let anchor = proxy.plotFrame {
+                    let plotRect = geo[anchor]
+                    ZStack(alignment: .topLeading) {
+                        // 1. 目标曲线预设节点（右下斜向引线 + 浅灰文字）
+                        if let curve {
+                            ForEach(Array(curve.markers.enumerated()), id: \.element.id) { index, marker in
+                                if let temp = curve.target(at: marker.second),
+                                   let pt = proxy.position(for: (x: Double(marker.second), y: temp)) {
+                                    let dot = CGPoint(x: plotRect.minX + pt.x, y: plotRect.minY + pt.y)
+                                    let preferLeft = pt.x > plotRect.width - 42
+                                    let dx: CGFloat = preferLeft ? -16 : 14
+                                    let dy: CGFloat = index % 2 == 0 ? 20 : 32
+                                    let end = CGPoint(
+                                        x: min(max(dot.x + dx, plotRect.minX + 22), plotRect.maxX - 22),
+                                        y: min(dot.y + dy, plotRect.maxY - 10)
+                                    )
+                                    leaderLine(from: dot, to: end, color: Theme.fg3.opacity(0.65), width: 0.8)
+                                    Text(marker.label)
+                                        .font(Theme.text(9, .medium))
+                                        .foregroundStyle(Theme.fg3)
+                                        .padding(.horizontal, 3)
+                                        .padding(.vertical, 1)
+                                        .background(RoundedRectangle(cornerRadius: 3).fill(Theme.bg.opacity(0.88)))
+                                        .position(x: end.x + (preferLeft ? -10 : 10), y: end.y + 4)
+                                }
+                            }
+                        }
+
+                        // 2. 主动标记的事件（左上斜向引线 + 深色小胶囊）
+                        ForEach(Array(events.enumerated()), id: \.element.id) { index, event in
+                            if let pt = proxy.position(for: (x: Double(event.second), y: event.beanTemp)) {
+                                let dot = CGPoint(x: plotRect.minX + pt.x, y: plotRect.minY + pt.y)
+                                let preferRight = pt.x < 46
+                                let dx: CGFloat = preferRight ? 18 : -18
+                                let dy: CGFloat = index % 2 == 0 ? -24 : -38
+                                let end = CGPoint(
+                                    x: min(max(dot.x + dx, plotRect.minX + 24), plotRect.maxX - 24),
+                                    y: max(dot.y + dy, plotRect.minY + 12)
+                                )
+                                leaderLine(from: dot, to: end, color: Theme.fg.opacity(0.75), width: 1.0)
+                                Text(event.kind.label)
+                                    .font(Theme.text(9, .semibold))
+                                    .foregroundStyle(Theme.bg)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Capsule().fill(Theme.fg))
+                                    .position(x: end.x, y: end.y - 4)
+                            }
+                        }
+                    }
+                    .allowsHitTesting(false)
+                }
+            }
+        }
+        .frame(height: height)
+        .overlay(alignment: .topLeading) {
+            if let sample = selectedSample {
+                scrubBadge(sample)
+            }
+        }
+    }
+
+    private func leaderLine(from start: CGPoint, to end: CGPoint, color: Color, width: CGFloat) -> some View {
+        Path { path in
+            path.move(to: start)
+            path.addLine(to: end)
+        }
+        .stroke(color, lineWidth: width)
     }
 
     private func scrubBadge(_ sample: RoastSample) -> some View {
@@ -191,7 +236,6 @@ struct RoastChart: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 4)
             .background(Capsule().fill(Theme.panel).overlay(Capsule().stroke(Theme.line2, lineWidth: 0.5)))
-            .offset(y: -2)
     }
 
     private func line(_ series: Series) -> some ChartContent {
@@ -201,12 +245,13 @@ struct RoastChart: View {
                     x: .value("时间", point.second),
                     y: .value("温度", point.temp)
                 )
-                .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
+                .lineStyle(StrokeStyle(lineWidth: 1.2, dash: [4, 4]))
             } else {
                 LineMark(
                     x: .value("时间", point.second),
                     y: .value("温度", point.temp)
                 )
+                .lineStyle(StrokeStyle(lineWidth: 2))
             }
         }
         .foregroundStyle(by: .value("系列", series.name))
@@ -214,125 +259,108 @@ struct RoastChart: View {
     }
 }
 
-/// 温度图下面的三条小图：升温率、火力、风力。横轴与温度图一致，一眼能看出
-/// 火力、风力的变化和升温率的变化是在同一时刻。
+/// 温度图下面的紧凑三线合一小图卡片（Stitch 方案 A）：
+/// 升温率（映射到 0–100，满格 25 ℃/min）、火力（0–100%）、风力（0–100%）合在同一个白卡内，
+/// 省出更多垂直空间给主温度图，横轴与上方主图完全对齐。
 struct RoastLanes: View {
     var samples: [RoastSample]
     /// 与上面温度图共用的横轴右端
     var xMax: Int
 
-    private struct Lane: Identifiable {
-        struct Point: Identifiable {
-            let second: Double
-            let value: Double
-            var id: Double { second }
-        }
-
-        let name: String
-        let color: Color
-        let points: [Point]
-        let unit: String
-        let digits: Int
-        /// 纵轴固定范围；nil 表示按数据自动
-        let range: ClosedRange<Double>?
-        var id: String { name }
+    private struct Point: Identifiable {
+        let second: Double
+        let value: Double
+        let series: String
+        var id: String { "\(series)-\(Int(second))" }
     }
 
-    private var lanes: [Lane] {
-        // 升温率：与 RoRTracker 共用同一时间窗算法，容忍蓝牙跳秒并保留正负号
-        let ror = RoRTracker.series(from: samples).map {
-            Lane.Point(second: Double($0.second), value: $0.ror)
+    private var rorSeries: [(second: Int, ror: Double)] {
+        RoRTracker.series(from: samples)
+    }
+
+    private var latestRoR: Double? { rorSeries.last?.ror }
+    private var latestFire: Double? { samples.last(where: { $0.firePower != nil })?.firePower }
+    private var latestWind: Double? { samples.last(where: { $0.windPower != nil })?.windPower }
+
+    private var allPoints: [Point] {
+        var list: [Point] = []
+        // 升温率按 0...25 ℃/min 映射到 0...100，负值截断在 0 便于和火风同图观察趋势
+        for item in rorSeries {
+            let scaled = min(100, max(0, item.ror * 4.0))
+            list.append(Point(second: Double(item.second), value: scaled, series: "升温率"))
         }
-        func power(_ keyPath: KeyPath<RoastSample, Double?>) -> [Lane.Point] {
-            samples.compactMap { sample in
-                sample[keyPath: keyPath].map { Lane.Point(second: Double(sample.second), value: $0) }
+        for sample in samples {
+            if let fire = sample.firePower {
+                list.append(Point(second: Double(sample.second), value: min(100, max(0, fire)), series: "火力"))
+            }
+            if let wind = sample.windPower {
+                list.append(Point(second: Double(sample.second), value: min(100, max(0, wind)), series: "风力"))
             }
         }
-        return [
-            Lane(name: "升温率", color: Theme.fg2, points: ror, unit: "℃/min", digits: 1, range: nil),
-            Lane(name: "火力", color: Theme.accent, points: power(\.firePower), unit: "%", digits: 0, range: 0...100),
-            Lane(name: "风力", color: Theme.green, points: power(\.windPower), unit: "%", digits: 0, range: 0...100),
-        ]
+        return list
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            // 名称和当前值放在小图上面的一行，用颜色对应下面的线；
-            // 不放成图旁边的单独一栏，小图才和温度图一样宽，横轴对得齐
+        VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 14) {
-                ForEach(lanes) { lane in
-                    label(lane)
+                legendItem("升温率", color: Theme.fg,
+                           value: latestRoR.map { String(format: "%.1f", $0) } ?? "--", unit: "℃/min")
+                legendItem("火力", color: Theme.accent,
+                           value: latestFire.map { String(format: "%.0f", $0) } ?? "--", unit: "%")
+                legendItem("风力", color: Theme.green,
+                           value: latestWind.map { String(format: "%.0f", $0) } ?? "--", unit: "%")
+                Spacer(minLength: 0)
+            }
+
+            Chart(allPoints) { point in
+                LineMark(
+                    x: .value("时间", point.second),
+                    y: .value("数值", point.value),
+                    series: .value("系列", point.series)
+                )
+                .foregroundStyle(by: .value("系列", point.series))
+                .lineStyle(StrokeStyle(lineWidth: 1.5))
+                .interpolationMethod(.linear)
+            }
+            .chartForegroundStyleScale([
+                "升温率": Theme.fg,
+                "火力": Theme.accent,
+                "风力": Theme.green,
+            ])
+            .chartLegend(.hidden)
+            .chartXScale(domain: 0...xMax)
+            .chartYScale(domain: 0...100)
+            .chartXAxis(.hidden)
+            .chartYAxis {
+                AxisMarks(position: .trailing, values: [0, 100]) { value in
+                    AxisGridLine().foregroundStyle(Theme.line)
+                    AxisValueLabel {
+                        if let num = value.as(Double.self) {
+                            Text("\(Int(num))")
+                                .font(Theme.number(9))
+                                .foregroundStyle(Theme.fg3)
+                                .frame(width: 28, alignment: .trailing)
+                        }
+                    }
                 }
             }
-            ForEach(lanes) { lane in
-                laneRow(lane)
-            }
+            .frame(height: 54)
         }
     }
 
-    private func label(_ lane: Lane) -> some View {
-        let current = lane.points.last?.value
-        let value = current.map { String(format: "%." + String(lane.digits) + "f", $0) } ?? "--"
-        return HStack(alignment: .firstTextBaseline, spacing: 3) {
-            Circle().fill(lane.color).frame(width: 6, height: 6)
-            Text(lane.name)
+    private func legendItem(_ name: String, color: Color, value: String, unit: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 3) {
+            Circle().fill(color).frame(width: 6, height: 6)
+            Text(name)
                 .font(Theme.text(11))
                 .foregroundStyle(Theme.fg3)
             Text(value)
                 .font(Theme.number(12, .medium))
-                .foregroundStyle(lane.color)
-            Text(lane.unit)
+                .foregroundStyle(Theme.fg)
+            Text(unit)
                 .font(Theme.text(10))
                 .foregroundStyle(Theme.fg3)
         }
-    }
-
-    private func laneRow(_ lane: Lane) -> some View {
-        // 每条小图只画 2 条刻度（上下边界），并留足上下内边距，彻底避免相邻小图刻度重叠
-        let values = lane.points.map(\.value)
-        let low = values.min() ?? 0
-        let high = values.max() ?? 0
-        let margin = max((high - low) * 0.35, 1.5)
-        let domain: ClosedRange<Double> = lane.range ?? (low - margin)...(high + margin)
-        let ticks: [Double]
-        if lane.range != nil {
-            ticks = [0, 100]
-        } else if abs(high - low) < 0.05 {
-            ticks = [low]
-        } else {
-            ticks = [low, high]
-        }
-        return Chart {
-            ForEach(lane.points) { point in
-                // 只有一个点时画不成线，画一个点
-                if lane.points.count == 1 {
-                    PointMark(x: .value("时间", point.second), y: .value("数值", point.value))
-                } else {
-                    LineMark(x: .value("时间", point.second), y: .value("数值", point.value),
-                             series: .value("线", lane.name))
-                }
-            }
-            .foregroundStyle(lane.color)
-            .interpolationMethod(.linear)
-        }
-        .chartXScale(domain: 0...xMax)
-        .chartYScale(domain: domain)
-        .chartXAxis(.hidden)
-        // 右侧的数值刻度和横向网格线，固定宽度与上方温度图对齐
-        .chartYAxis {
-            AxisMarks(position: .trailing, values: ticks) { value in
-                AxisGridLine().foregroundStyle(Theme.line)
-                AxisValueLabel {
-                    if let number = value.as(Double.self) {
-                        Text(lane.digits == 0 ? "\(Int(number.rounded()))" : String(format: "%.1f", number))
-                            .font(Theme.number(9))
-                            .foregroundStyle(Theme.fg3)
-                            .frame(width: 28, alignment: .trailing)
-                    }
-                }
-            }
-        }
-        .frame(height: 36)
     }
 }
 
