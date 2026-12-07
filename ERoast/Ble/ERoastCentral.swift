@@ -172,6 +172,8 @@ final class ERoastCentral: NSObject, ObservableObject {
     private var parser = ModbusStreamParser()
     private var rorTracker = RoRTracker()
     private var automation = RoastAutomation()
+    /// 上一次轮询看到的硬件计时 R2，用来判断计时是否在走或被清零
+    private var lastObservedSecond: Int?
 
     private var wantsConnection = false
     private var autoScan = false
@@ -578,6 +580,8 @@ final class ERoastCentral: NSObject, ObservableObject {
     /// 连接断开：留下记录的草稿；跟随之中的话提示用户
     private func linkLost() {
         persistDraft()
+        lastObservedSecond = nil
+        isRecording = false
         if rorTakeoverActive {
             rorTakeoverActive = false
             rorAnchorSecond = nil
@@ -621,6 +625,12 @@ final class ERoastCentral: NSObject, ObservableObject {
                 try await self.writeRegister(address: RegisterMap.Address.windPower, value: Int(wind))
             }
             try await self.writeRegister(address: RegisterMap.Address.roastTime, value: 0)
+            // 投豆：正式开始新一锅（先保存旧锅，再清零曲线与计时状态）
+            if self.isRecording { self.saveProgress(finished: true) }
+            self.resetRecording()
+            self.beginRecording(at: 0)
+            self.recordingConfirmed = true
+            self.lastObservedSecond = 0
             if let curve {
                 try await self.writeRegister(address: RegisterMap.Address.pid, value: 1)
                 self.rorTakeoverActive = false
@@ -643,6 +653,10 @@ final class ERoastCentral: NSObject, ObservableObject {
             try await self.writeRegister(address: RegisterMap.Address.stopOrDrop, value: 1)
             if self.followState == .active { self.followState = .idle }
             self.rorTakeoverActive = false
+            if self.isRecording {
+                self.saveProgress(finished: true)
+                self.isRecording = false
+            }
             return "地址14=1，地址15=0，地址14=1"
         }
     }
@@ -657,6 +671,7 @@ final class ERoastCentral: NSObject, ObservableObject {
             if self.isRecording, !self.events.contains(where: { $0.kind == .drop }) {
                 self.markEvent(.drop)
             }
+            self.isRecording = false
             return "地址14=2"
         }
     }
@@ -1254,15 +1269,34 @@ final class ERoastCentral: NSObject, ObservableObject {
         let telemetry = Telemetry(registers: registers, temperatureOffset: currentOffset)
         self.telemetry = telemetry
         guard let second = telemetry.seconds else { return }
-        rorTracker.resetIfRewound(to: second)
-        if second < (samples.last?.second ?? 0) {
-            // 计时被清零：新的一锅开始了，上一锅自动存进「记录」
+        let prevObserved = lastObservedSecond
+        lastObservedSecond = second
+
+        let isHeating = (telemetry.firePower ?? 0) > 0 || telemetry.pidEnabled == true || Demo.screen != nil
+        let clockTicking = prevObserved.map { second > $0 } ?? false
+        let clockRewound = prevObserved.map { second < $0 } ?? false
+
+        if clockRewound {
+            // 机器面板或指令把计时清零：结束上一锅并准备新一锅
             saveProgress(finished: true)
             resetRecording()
+            if isHeating {
+                beginRecording(at: second)
+            }
+        } else if !isRecording, second > 0, isHeating, (clockTicking || Demo.screen != nil) {
+            // 没通过 app 点投豆（如在机器面板启动或中途打开 app）：
+            // 只有在计时确实在走且机器在加热时，才自动进入烘焙记录，避免待机残留 R2 误触发
+            resetRecording()
+            beginRecording(at: second)
         }
+
+        guard isRecording else {
+            ror = nil
+            return
+        }
+
+        rorTracker.resetIfRewound(to: second)
         if let beanTemp = telemetry.beanTemp, samples.last?.second != second {
-            // 计时还在 0 时只留一个点，等开始走了才算开始记录
-            if !isRecording, second > 0 { beginRecording(at: second) }
             samples.append(RoastSample(second: second,
                                        beanTemp: beanTemp,
                                        targetTemp: telemetry.targetTemp,
@@ -1274,7 +1308,7 @@ final class ERoastCentral: NSObject, ObservableObject {
             } else if rorTakeoverActive {
                 sendRoRTarget(second: second, beanTemp: beanTemp)
             }
-            if Demo.screen == nil, isRecording, second > 0 {
+            if Demo.screen == nil, second > 0 {
                 if let windRaw = automation.evaluateAutoWind(
                     config: settings.autoWindConfig,
                     second: second,
@@ -1298,16 +1332,14 @@ final class ERoastCentral: NSObject, ObservableObject {
                     dropBeans()
                 }
             }
-            if isRecording {
-                if !recordingConfirmed, samples.count > 30,
-                   beanTemp - samples[samples.count - 31].beanTemp > 0.5 {
-                    // 半分钟内豆温升了，这是一锅
-                    recordingConfirmed = true
-                    saveProgress(finished: false)
-                } else if recordingConfirmed, samples.count % 15 == 0 {
-                    // 烘豆途中每 15 秒存一次，app 被关掉也不会丢整锅
-                    saveProgress(finished: false)
-                }
+            if !recordingConfirmed, samples.count > 30,
+               beanTemp - samples[samples.count - 31].beanTemp > 0.5 {
+                // 半分钟内豆温升了，这是一锅
+                recordingConfirmed = true
+                saveProgress(finished: false)
+            } else if recordingConfirmed, samples.count % 15 == 0 {
+                // 烘豆途中每 15 秒存一次，app 被关掉也不会丢整锅
+                saveProgress(finished: false)
             }
         }
         if samples.count > 20_000 {

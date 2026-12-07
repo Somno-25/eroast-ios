@@ -98,15 +98,23 @@ struct RoastChart: View {
                 }
             }
 
-            // 事件名放在曲线上方，分两排错开，离得近也不会叠在一起
+            // 主动标记的事件：画在豆温曲线对应的点位上，带清晰深色小标签（不再漂在图表上方外面）
             ForEach(Array(events.enumerated()), id: \.element.id) { index, event in
-                RuleMark(x: .value("时间", event.second))
+                RuleMark(x: .value("时间", Double(event.second)))
                     .foregroundStyle(Theme.line2)
                     .lineStyle(StrokeStyle(lineWidth: 1, dash: [2, 3]))
-                    .annotation(position: .top, alignment: .center, spacing: index % 2 == 0 ? 4 : 18) {
+                PointMark(x: .value("时间", Double(event.second)), y: .value("温度", event.beanTemp))
+                    .foregroundStyle(Theme.fg)
+                    .symbolSize(26)
+                    .annotation(position: event.beanTemp > yMax - 35 ? .bottom : .top,
+                                alignment: .center,
+                                spacing: index % 2 == 0 ? 5 : 17) {
                         Text(event.kind.label)
-                            .font(Theme.text(10))
-                            .foregroundStyle(Theme.fg2)
+                            .font(Theme.text(9, .semibold))
+                            .foregroundStyle(Theme.bg)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(Theme.fg))
                     }
             }
 
@@ -156,9 +164,8 @@ struct RoastChart: View {
                 }
             }
         }
-        .frame(height: 156)
-        // 事件名画在图的上方，这里留出位置
-        .padding(.top, 18)
+        .frame(height: 164)
+        .padding(.top, 4)
         .overlay(alignment: .topLeading) {
             if let sample = selectedSample {
                 scrubBadge(sample)

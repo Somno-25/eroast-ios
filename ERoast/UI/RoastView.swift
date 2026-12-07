@@ -71,10 +71,10 @@ struct RoastView: View {
                     .foregroundStyle(Theme.fg3)
                 Spacer()
                 VStack(alignment: .trailing, spacing: 2) {
-                    Text(Format.clock(telemetry?.seconds))
+                    Text(central.isRecording ? Format.clock(telemetry?.seconds) : "--:--")
                         .font(Theme.number(28, .light))
-                        .foregroundStyle(Theme.fg)
-                    Text("计时")
+                        .foregroundStyle(central.isRecording ? Theme.fg : Theme.fg3)
+                    Text(central.isRecording ? "计时" : "待机")
                         .font(Theme.text(11))
                         .foregroundStyle(Theme.fg3)
                 }
