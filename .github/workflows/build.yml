@@ -1,9 +1,8 @@
 name: build
 
 on:
-  push:
-    # dev 分支只跑编译、测试和截图，用来快速检查界面；正式版本只从 main 发布
-    branches: [main, dev]
+  # 日常开发与出包已切到本地 WSL 编译 + x86Sim 验收 + scripts/release-local.mjs 直接发 Release；
+  # GitHub Actions 保留为手动触发兜底（或 PR 检查）。
   pull_request:
   workflow_dispatch:
 

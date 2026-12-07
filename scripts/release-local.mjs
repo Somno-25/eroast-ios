@@ -1,0 +1,146 @@
+#!/usr/bin/env node
+/**
+ * 本地极速发布脚本（Windows + WSL2 omarchy-apple-dev）：
+ * 1. 读取 project.yml 的 MARKETING_VERSION，并按 GitHub Releases 最新构建号 +1
+ * 2. 在 WSL 中编译 Release-iphoneos 真机包并打包成 ERoast-v<VER>.<BUILD>-unsigned.ipa
+ * 3. 通过 gh release create 创建 Release 并上传 IPA
+ * 4. 运行 scripts/build-source.mjs 并直接推送 source.json 到 source 分支刷新自签源
+ *
+ * 用法：node scripts/release-local.mjs [--dry-run] [--notes "本次更新说明"]
+ */
+import { execFileSync, execSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const repoDir = path.resolve(__dirname, '..');
+const repoSlug = 'Somno-25/eroast-ios';
+const args = process.argv.slice(2);
+const dryRun = args.includes('--dry-run');
+const notesIdx = args.indexOf('--notes');
+const customNotes = notesIdx >= 0 ? args[notesIdx + 1] : '';
+
+function run(cmd, opts = {}) {
+  return execSync(cmd, { cwd: repoDir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...opts }).trim();
+}
+
+// 1. 读取版本号
+const projectYml = fs.readFileSync(path.join(repoDir, 'project.yml'), 'utf8');
+const verMatch = projectYml.match(/MARKETING_VERSION:\s*["']?([^"'\s]+)["']?/);
+if (!verMatch) throw new Error('无法从 project.yml 读取 MARKETING_VERSION');
+const version = verMatch[1];
+
+// 2. 计算下一个构建号（取最新 Release tag 的最后一段数字 + 1）
+let nextBuild = 1;
+try {
+  const tagsRaw = run(`gh release list -R ${repoSlug} -L 20 --json tagName`);
+  const tags = JSON.parse(tagsRaw).map((r) => r.tagName);
+  for (const t of tags) {
+    const m = t.match(/\.(\d+)$/);
+    if (m) nextBuild = Math.max(nextBuild, Number(m[1]) + 1);
+  }
+} catch (e) {
+  console.warn('读取已有 Release 失败，使用默认 build=1:', e.message);
+}
+const tag = `v${version}.${nextBuild}`;
+const ipaName = `ERoast-${tag}-unsigned.ipa`;
+console.log(`=== 准备本地发布 ${tag} (${ipaName}) ===`);
+
+// 3. 在 WSL 中编译 Release-iphoneos 并打包 IPA
+const wslRepoPath = '/mnt/' + repoDir[0].toLowerCase() + repoDir.slice(2).replace(/\\/g, '/');
+const outDir = path.join(repoDir, 'dist');
+fs.mkdirSync(outDir, { recursive: true });
+const wslOutIpa = '/mnt/' + path.join(outDir, ipaName)[0].toLowerCase() + path.join(outDir, ipaName).slice(2).replace(/\\/g, '/');
+
+const buildScript = `#!/usr/bin/env bash
+set -euo pipefail
+export PATH="$HOME/swift-6.4.0-RELEASE-ubuntu24.04/usr/bin:$PATH"
+export PKG_CONFIG_PATH=/usr/local/usr/lib/pkgconfig
+KIT="$HOME/omarchy-apple-dev"
+WORK="$HOME/eroast-src"
+mkdir -p "$WORK"
+(cd "${wslRepoPath}" && tar --exclude=.git --exclude=build --exclude=build-sim --exclude=build-rel --exclude=dist --exclude=shots --exclude=.build -cf - .) | (cd "$WORK" && tar -xf -)
+cd "$WORK"
+"$KIT/xcodegen/bin/xcodegen" generate > /tmp/eroast-xcodegen.log 2>&1
+START=$(date +%s)
+"$KIT/linux-bin/xcodebuild" \\
+  -project ERoast.xcodeproj \\
+  -scheme ERoast \\
+  -configuration Release \\
+  -destination 'generic/platform=iOS' \\
+  -derivedDataPath build-rel \\
+  CODE_SIGNING_ALLOWED=NO \\
+  MARKETING_VERSION="${version}" \\
+  CURRENT_PROJECT_VERSION="${nextBuild}" \\
+  build > /tmp/eroast-release.log 2>&1
+APP="build-rel/Build/Products/Release-iphoneos/ERoast.app"
+test -d "$APP"
+rm -rf /tmp/eroast-ipa && mkdir -p /tmp/eroast-ipa/Payload
+cp -R "$APP" /tmp/eroast-ipa/Payload/
+rm -rf /tmp/eroast-ipa/Payload/ERoast.app/_CodeSignature
+(cd /tmp/eroast-ipa && zip -qry "${wslOutIpa}" Payload)
+echo "BUILD_AND_IPA_OK ($(( $(date +%s) - START ))s)"
+ls -lh "${wslOutIpa}"
+`;
+
+const tmpScript = path.join(outDir, '_release_wsl.sh');
+fs.writeFileSync(tmpScript, buildScript.replace(/\r\n/g, '\n'), 'utf8');
+const wslTmpScript = '/mnt/' + tmpScript[0].toLowerCase() + tmpScript.slice(2).replace(/\\/g, '/');
+
+console.log('→ 正在 WSL 本地编译 Release 真机包并打包 IPA…');
+const wslOut = execFileSync('wsl', ['-d', 'Ubuntu', '--', 'bash', wslTmpScript], { encoding: 'utf8' });
+console.log(wslOut.trim());
+fs.unlinkSync(tmpScript);
+
+const ipaPath = path.join(outDir, ipaName);
+if (!fs.existsSync(ipaPath)) throw new Error(`未生成 IPA: ${ipaPath}`);
+
+if (dryRun) {
+  console.log('--dry-run 模式：跳过上传 Release 与更新自签源。IPA 位于:', ipaPath);
+  process.exit(0);
+}
+
+// 4. 创建 GitHub Release 并上传 IPA
+const body = [
+  `**烘豆 ERoast 未签名 IPA**（本地 WSL Release 编译，用 Sideloadly / 自签源安装）。`,
+  `- 版本：\`${version}\` · 构建号：\`${nextBuild}\``,
+  `- 架构：arm64，iOS 17+`,
+  customNotes ? `- 更新：${customNotes}` : '',
+].filter(Boolean).join('\n');
+
+console.log(`→ 正在上传 ${ipaName} 到 GitHub Release (${tag})…`);
+execFileSync('gh', [
+  'release', 'create', tag, ipaPath,
+  '-R', repoSlug,
+  '--title', `烘豆 ${version} (build ${nextBuild})`,
+  '--notes', body,
+], { cwd: repoDir, stdio: 'inherit' });
+
+// 5. 生成并推送 source.json 到 source 分支
+console.log('→ 正在刷新 source 分支自签源 (source.json)…');
+const token = run('gh auth token');
+execFileSync('node', ['scripts/build-source.mjs'], {
+  cwd: repoDir,
+  env: { ...process.env, GH_TOKEN: token, GITHUB_REPOSITORY: repoSlug },
+  stdio: 'inherit',
+});
+
+const sourceJsonPath = path.join(repoDir, 'source.json');
+const contentB64 = fs.readFileSync(sourceJsonPath).toString('base64');
+let sha = '';
+try {
+  sha = run(`gh api "repos/${repoSlug}/contents/source.json?ref=source" --jq .sha`);
+} catch {}
+
+const payloadPath = path.join(outDir, '_put_source.json');
+const putBody = { message: `更新 source.json (${tag})`, content: contentB64, branch: 'source' };
+if (sha) putBody.sha = sha;
+fs.writeFileSync(payloadPath, JSON.stringify(putBody), 'utf8');
+execFileSync('gh', [
+  'api', '--method', 'PUT', `repos/${repoSlug}/contents/source.json`,
+  '--input', payloadPath, '--silent',
+], { cwd: repoDir, stdio: 'inherit' });
+fs.unlinkSync(payloadPath);
+
+console.log(`✓ 本地极速发布完成：${tag}（Release 与 source 分支已同步）`);
