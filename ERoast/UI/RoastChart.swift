@@ -58,8 +58,8 @@ struct RoastChart: View {
 
     private var yMax: Double {
         let top = series.flatMap(\.points).map(\.temp).max() ?? 0
-        // 顶部多留 ~28 ℃ 空白安全区给事件标签，曲线永远不会被文字挡住
-        return max(230, ((top + 28) / 10).rounded(.up) * 10)
+        // 向上取整到 10 ℃
+        return max(220, ((top + 10) / 10).rounded(.up) * 10)
     }
 
     private var selectedSample: RoastSample? {
@@ -69,103 +69,99 @@ struct RoastChart: View {
     }
 
     var body: some View {
-        Chart {
-            ForEach(series) { series in
-                line(series)
-            }
+        VStack(alignment: .leading, spacing: 6) {
+            Chart {
+                ForEach(series) { series in
+                    line(series)
+                }
 
-            // 目标曲线自带的参考标记：虚线上只画小灰点 + 淡竖线，文字收在顶部空白带里（不挡曲线、不压横轴）
-            if let curve {
-                ForEach(Array(curve.markers.enumerated()), id: \.element.id) { index, marker in
-                    if let temp = curve.target(at: marker.second) {
-                        RuleMark(x: .value("参考", Double(marker.second)))
-                            .foregroundStyle(Theme.fg3.opacity(0.24))
-                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [2, 3]))
-                        PointMark(x: .value("参考", Double(marker.second)), y: .value("温度", temp))
-                            .foregroundStyle(Theme.fg3)
-                            .symbolSize(16)
-                        PointMark(x: .value("参考", Double(marker.second)), y: .value("温度", yMax))
-                            .opacity(0)
-                            .annotation(position: .bottom, alignment: .center, spacing: index % 2 == 0 ? 1 : 12) {
-                                Text(marker.label)
-                                    .font(Theme.text(9))
-                                    .foregroundStyle(Theme.fg3)
-                            }
+                // 目标曲线参考节点：只画极淡竖虚线 + 灰色小圆点，不在图内叠文字
+                if let curve {
+                    ForEach(curve.markers) { marker in
+                        if let temp = curve.target(at: marker.second) {
+                            RuleMark(x: .value("参考", Double(marker.second)))
+                                .foregroundStyle(Theme.fg3.opacity(0.22))
+                                .lineStyle(StrokeStyle(lineWidth: 1, dash: [2, 3]))
+                            PointMark(x: .value("参考", Double(marker.second)), y: .value("温度", temp))
+                                .foregroundStyle(Theme.fg3)
+                                .symbolSize(20)
+                        }
+                    }
+                }
+
+                // 主动标记的事件：竖虚线 + 豆温线上的高对比实心圆点（文字由下方事件栏与拖动查点展示）
+                ForEach(events) { event in
+                    RuleMark(x: .value("时间", Double(event.second)))
+                        .foregroundStyle(Theme.line2)
+                        .lineStyle(StrokeStyle(lineWidth: 1, dash: [2, 3]))
+                    PointMark(x: .value("时间", Double(event.second)), y: .value("温度", event.beanTemp))
+                        .foregroundStyle(Theme.fg)
+                        .symbolSize(34)
+                }
+
+                // 手指按住拖动查点：竖线 + 豆温圆点
+                if let sample = selectedSample {
+                    RuleMark(x: .value("选中", Double(sample.second)))
+                        .foregroundStyle(Theme.fg2.opacity(0.45))
+                        .lineStyle(StrokeStyle(lineWidth: 1))
+                    PointMark(x: .value("选中", Double(sample.second)), y: .value("温度", sample.beanTemp))
+                        .foregroundStyle(Theme.accent)
+                        .symbolSize(40)
+                }
+            }
+            .chartXSelection(value: $selectedSecond)
+            .chartForegroundStyleScale([
+                "豆温": Theme.accent,
+                "目标曲线": Theme.fg3.opacity(0.7),
+                "目标": Theme.fg3.opacity(0.8),
+            ])
+            .chartLegend(.hidden)
+            .chartXScale(domain: 0...xMax)
+            .chartYScale(domain: 0...yMax)
+            // 刻度让 Charts 按数量自己挑，范围再大也不会挤在一起
+            .chartXAxis {
+                AxisMarks(values: .automatic(desiredCount: 5)) { value in
+                    AxisGridLine().foregroundStyle(Theme.line)
+                    AxisValueLabel {
+                        if let second = value.as(Int.self) {
+                            Text(Format.clock(second))
+                                .font(Theme.number(10))
+                                .foregroundStyle(Theme.fg3)
+                                .fixedSize()
+                        }
                     }
                 }
             }
-
-            // 主动标记的事件：豆温线上画清晰圆点，文字整齐收在顶部空白带里（不挡曲线、不漂到图外）
-            ForEach(Array(events.enumerated()), id: \.element.id) { index, event in
-                RuleMark(x: .value("时间", Double(event.second)))
-                    .foregroundStyle(Theme.line2)
-                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [2, 3]))
-                PointMark(x: .value("时间", Double(event.second)), y: .value("温度", event.beanTemp))
-                    .foregroundStyle(Theme.fg)
-                    .symbolSize(24)
-                PointMark(x: .value("时间", Double(event.second)), y: .value("温度", yMax))
-                    .opacity(0)
-                    .annotation(position: .bottom, alignment: .center, spacing: index % 2 == 0 ? 1 : 14) {
-                        Text(event.kind.label)
-                            .font(Theme.text(9, .semibold))
-                            .foregroundStyle(Theme.bg)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1.5)
-                            .background(Capsule().fill(Theme.fg))
-                    }
-            }
-
-            // 手指按住拖动查点：竖线 + 豆温圆点
-            if let sample = selectedSample {
-                RuleMark(x: .value("选中", Double(sample.second)))
-                    .foregroundStyle(Theme.fg2.opacity(0.45))
-                    .lineStyle(StrokeStyle(lineWidth: 1))
-                PointMark(x: .value("选中", Double(sample.second)), y: .value("温度", sample.beanTemp))
-                    .foregroundStyle(Theme.accent)
-                    .symbolSize(36)
-            }
-        }
-        .chartXSelection(value: $selectedSecond)
-        .chartForegroundStyleScale([
-            "豆温": Theme.accent,
-            "目标曲线": Theme.fg3.opacity(0.7),
-            "目标": Theme.fg3.opacity(0.8),
-        ])
-        .chartLegend(.hidden)
-        .chartXScale(domain: 0...xMax)
-        .chartYScale(domain: 0...yMax)
-        // 刻度让 Charts 按数量自己挑，范围再大也不会挤在一起
-        .chartXAxis {
-            AxisMarks(values: .automatic(desiredCount: 5)) { value in
-                AxisGridLine().foregroundStyle(Theme.line)
-                AxisValueLabel {
-                    if let second = value.as(Int.self) {
-                        Text(Format.clock(second))
-                            .font(Theme.number(10))
-                            .foregroundStyle(Theme.fg3)
-                            .fixedSize()
+            .chartYAxis {
+                AxisMarks(position: .trailing, values: .automatic(desiredCount: 5)) { value in
+                    AxisGridLine().foregroundStyle(Theme.line)
+                    AxisValueLabel {
+                        if let temp = value.as(Double.self) {
+                            Text("\(Int(temp.rounded()))")
+                                .font(Theme.number(10))
+                                .foregroundStyle(Theme.fg3)
+                                .frame(width: 28, alignment: .trailing)
+                        }
                     }
                 }
             }
-        }
-        .chartYAxis {
-            AxisMarks(position: .trailing, values: .automatic(desiredCount: 5)) { value in
-                AxisGridLine().foregroundStyle(Theme.line)
-                AxisValueLabel {
-                    if let temp = value.as(Double.self) {
-                        Text("\(Int(temp.rounded()))")
-                            .font(Theme.number(10))
-                            .foregroundStyle(Theme.fg3)
-                            .frame(width: 28, alignment: .trailing)
-                    }
+            .frame(height: 164)
+            .overlay(alignment: .topLeading) {
+                if let sample = selectedSample {
+                    scrubBadge(sample)
                 }
             }
-        }
-        .frame(height: 164)
-        .padding(.top, 4)
-        .overlay(alignment: .topLeading) {
-            if let sample = selectedSample {
-                scrubBadge(sample)
+
+            // 目标曲线自带的参考节点：收在图下极简一行，绝不与曲线或圆点重合
+            if let curve, !curve.markers.isEmpty {
+                let summary = curve.markers
+                    .map { "\($0.label) \(Format.clock($0.second))" }
+                    .joined(separator: " · ")
+                Text("参考节点 · \(summary)")
+                    .font(Theme.number(10))
+                    .foregroundStyle(Theme.fg3)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
             }
         }
     }
@@ -175,6 +171,11 @@ struct RoastChart: View {
             Format.clock(sample.second),
             "\(Format.temp(sample.beanTemp)) ℃",
         ]
+        if let nearEvent = events.first(where: { abs($0.second - sample.second) <= 8 }) {
+            parts.append(nearEvent.kind.label)
+        } else if let nearMarker = curve?.markers.first(where: { abs($0.second - sample.second) <= 8 }) {
+            parts.append("参考:\(nearMarker.label)")
+        }
         if let target = curve?.target(at: sample.second) ?? sample.targetTemp {
             parts.append("目标 \(Format.temp(target))")
         }
