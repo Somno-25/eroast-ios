@@ -10,6 +10,8 @@ struct SettingsSheet: View {
 
     @State private var machineParams = MachineParams(from: nil)
     @State private var paramsLoaded = false
+    @State private var refreshingParams = false
+    @State private var paramsMessage: String?
     @State private var hubTestMessage: String?
     @State private var hubTesting = false
 
@@ -79,20 +81,42 @@ struct SettingsSheet: View {
         .onChange(of: central.telemetry) { _, _ in
             if !paramsLoaded { syncParamsFromDevice() }
         }
+        .onChange(of: central.configRevision) { _, _ in
+            if refreshingParams {
+                syncParamsFromDevice()
+                refreshingParams = false
+                paramsMessage = "已从烘豆机读回最新参数"
+            }
+        }
     }
 
     private func syncParamsFromDevice() {
-        guard let telemetry = central.telemetry, telemetry.paramP != nil else { return }
+        // 必须等第 3 批（R16–R22，含 P）与第 4 批（R23–R29，含最低风力 R28）都读回后再锁定已加载
+        guard let telemetry = central.telemetry,
+              telemetry.paramP != nil,
+              telemetry.minWindPower != nil else { return }
         machineParams = MachineParams(from: telemetry)
         paramsLoaded = true
     }
 
-    // MARK: - 自动风力
+    // MARK: - 初始风力与自动风力
 
     private var autoWindSection: some View {
-        DisclosureSection("自动风力") {
+        DisclosureSection("风力预设与自动风力") {
             VStack(alignment: .leading, spacing: 0) {
-                SettingRow(title: "启用自动风力", subtitle: "烘焙中低于触发豆温用起始风力，达到后切到目标风力") {
+                SettingRow(title: "启动/投豆预设初始风力", subtitle: "点启动或投豆时自动切到此风速，烘豆中可自由上下调节（不锁下限）") {
+                    Toggle("", isOn: $settings.startWindEnabled)
+                        .labelsHidden()
+                        .tint(Theme.fg)
+                }
+                if settings.startWindEnabled || settings.autoWindEnabled {
+                    Hairline()
+                    SettingRow(title: "初始风力") {
+                        doubleStepper($settings.autoWindStartPower, step: 5, range: 0...100, format: "%.0f %%")
+                    }
+                }
+                Hairline()
+                SettingRow(title: "到温自动切风", subtitle: "豆温达到触发点后切到目标风力；手动调风后本锅暂停自动切风") {
                     Toggle("", isOn: $settings.autoWindEnabled)
                         .labelsHidden()
                         .tint(Theme.fg)
@@ -101,10 +125,6 @@ struct SettingsSheet: View {
                     Hairline()
                     SettingRow(title: "触发豆温") {
                         doubleStepper($settings.autoWindTriggerTemp, step: 5, range: 50...250, format: "%.0f ℃")
-                    }
-                    Hairline()
-                    SettingRow(title: "起始风力") {
-                        doubleStepper($settings.autoWindStartPower, step: 5, range: 0...100, format: "%.0f %%")
                     }
                     Hairline()
                     SettingRow(title: "目标风力") {
@@ -166,11 +186,11 @@ struct SettingsSheet: View {
                     intStepper($machineParams.pidCycle, step: 100, range: 100...10000) { "\($0) ms" }
                 }
                 Hairline()
-                SettingRow(title: "风延迟", subtitle: "寄存器 R24") {
-                    intStepper($machineParams.windDelay, step: 1, range: 0...100) { "\($0)" }
+                SettingRow(title: "风力延迟", subtitle: "寄存器 R24（0–100%，越大风速变化越慢）") {
+                    doubleStepper($machineParams.windDelay, step: 5, range: 0...100, format: "%.0f %%")
                 }
                 Hairline()
-                SettingRow(title: "最低风力", subtitle: "寄存器 R28（默认 45 %）") {
+                SettingRow(title: "最低风力（安全下限）", subtitle: "寄存器 R28（加热保护下限，烘豆中风力不能低于此值，默认 45 %）") {
                     doubleStepper($machineParams.minWindPower, step: 5, range: 0...100, format: "%.0f %%")
                 }
                 Hairline()
@@ -178,15 +198,48 @@ struct SettingsSheet: View {
                     doubleStepper($machineParams.hotPowerLimit, step: 5, range: 0...100, format: "%.0f %%")
                 }
                 HStack(spacing: 10) {
-                    CapsuleButton("从设备读取", enabled: isReady) {
-                        paramsLoaded = false
-                        syncParamsFromDevice()
+                    CapsuleButton(refreshingParams ? "正在读取…" : "从设备读取", enabled: isReady && !refreshingParams) {
+                        paramsMessage = nil
+                        refreshingParams = true
+                        central.requestConfigRefresh()
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .seconds(3))
+                            if refreshingParams {
+                                syncParamsFromDevice()
+                                refreshingParams = false
+                                paramsMessage = "读取超时，已显示最近一次缓存值"
+                            }
+                        }
                     }
                     CapsuleButton("写入烘豆机", style: .primary, enabled: isReady) {
+                        paramsMessage = nil
                         central.writeMachineParams(machineParams)
                     }
                 }
                 .padding(.top, 12)
+                if let feedback = central.controlFeedback, feedback.text.hasPrefix("写入机器参数") {
+                    HStack(spacing: 6) {
+                        switch feedback.state {
+                        case .sending:
+                            ProgressView().scaleEffect(0.7).frame(width: 14, height: 14)
+                            Text("正在写入机器参数…")
+                        case .ok:
+                            Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.green)
+                            Text(feedback.text)
+                        case .failed:
+                            Image(systemName: "exclamationmark.circle.fill").foregroundStyle(Theme.red)
+                            Text(feedback.text)
+                        }
+                    }
+                    .font(Theme.text(12))
+                    .foregroundStyle(feedback.state == .failed ? Theme.red : Theme.fg2)
+                    .padding(.top, 8)
+                } else if let paramsMessage {
+                    Text(paramsMessage)
+                        .font(Theme.text(12))
+                        .foregroundStyle(Theme.fg2)
+                        .padding(.top, 8)
+                }
             }
         }
     }

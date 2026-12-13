@@ -9,7 +9,7 @@ final class AppSettings: ObservableObject {
         static let temperatureOffset = "temperatureOffset"
         static let showsTargetLine = "showsTargetLine"
         static let autoReconnect = "autoReconnect"
-        static let lastBeanName = "lastBeanName"
+        static let startWindEnabled = "startWindEnabled"
         static let autoWindEnabled = "autoWindEnabled"
         static let autoWindTriggerTemp = "autoWindTriggerTemp"
         static let autoWindStartPower = "autoWindStartPower"
@@ -20,12 +20,6 @@ final class AppSettings: ObservableObject {
         static let hubURL = "hubURL"
         static let hubToken = "hubToken"
         static let hubAutoSync = "hubAutoSync"
-    }
-
-    /** 上次保存时填的豆名，保存下一锅时先填上 */
-    var lastBeanName: String {
-        get { defaults.string(forKey: Key.lastBeanName) ?? "" }
-        set { defaults.set(newValue, forKey: Key.lastBeanName) }
     }
 
     /** 豆温整体偏移（℃），用来校准探头 */
@@ -43,7 +37,12 @@ final class AppSettings: ObservableObject {
         didSet { defaults.set(autoReconnect, forKey: Key.autoReconnect) }
     }
 
-    /** 自动风力：低于触发豆温用起始风力，达到后切到目标风力 */
+    /** 启动/投豆时自动写入初始风力（不锁下限，烘豆中可自由加减） */
+    @Published var startWindEnabled: Bool {
+        didSet { defaults.set(startWindEnabled, forKey: Key.startWindEnabled) }
+    }
+
+    /** 到温自动切风：低于触发豆温用初始风力，达到后切到目标风力 */
     @Published var autoWindEnabled: Bool {
         didSet { defaults.set(autoWindEnabled, forKey: Key.autoWindEnabled) }
     }
@@ -103,6 +102,7 @@ final class AppSettings: ObservableObject {
         temperatureOffset = defaults.double(forKey: Key.temperatureOffset)
         showsTargetLine = defaults.object(forKey: Key.showsTargetLine) as? Bool ?? true
         autoReconnect = defaults.object(forKey: Key.autoReconnect) as? Bool ?? true
+        startWindEnabled = defaults.object(forKey: Key.startWindEnabled) as? Bool ?? false
         autoWindEnabled = defaults.object(forKey: Key.autoWindEnabled) as? Bool ?? false
         autoWindTriggerTemp = defaults.object(forKey: Key.autoWindTriggerTemp) as? Double ?? 150
         autoWindStartPower = defaults.object(forKey: Key.autoWindStartPower) as? Double ?? 60

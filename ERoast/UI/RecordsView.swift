@@ -63,6 +63,7 @@ struct RecordsView: View {
                 let snapshot = roasts.roasts
                 let removed = offsets.compactMap { $0 < snapshot.count ? snapshot[$0] : nil }
                 for record in removed {
+                    central.noteRecordDeleted(record.id)
                     roasts.remove(record)
                 }
             }
@@ -170,6 +171,7 @@ struct RoastDetailView: View {
                 let target = record
                 dismiss()
                 if let target {
+                    central.noteRecordDeleted(target.id)
                     // 等导航栈开始弹出后再从列表移除，避免详情页与列表同时刷新引发闪退
                     DispatchQueue.main.async {
                         roasts.remove(target)
@@ -193,18 +195,28 @@ struct RoastDetailView: View {
             saveTask = Task {
                 try? await Task.sleep(for: .milliseconds(400))
                 guard !Task.isCancelled, !isDeleted else { return }
-                roasts.upsert(newRecord)
-                exportURLs = exportLinks(for: newRecord)
+                saveEditableMetadata(from: newRecord)
             }
         }
         .onDisappear {
             saveTask?.cancel()
             saveTask = nil
             guard !isDeleted else { return }
-            if let current = record, roasts.item(with: recordID) != nil {
-                roasts.upsert(current)
+            if let current = record {
+                saveEditableMetadata(from: current)
             }
         }
+    }
+
+    /// 仅把用户可编辑字段合并回最新记录，避免烘豆进行中在详情页编辑时把新采样的曲线/事件回滚成旧快照。
+    private func saveEditableMetadata(from edited: RoastRecord) {
+        guard var latest = roasts.item(with: recordID) else { return }
+        latest.beanName = edited.beanName
+        latest.weightInGrams = edited.weightInGrams
+        latest.weightOutGrams = edited.weightOutGrams
+        latest.note = edited.note
+        roasts.upsert(latest)
+        exportURLs = exportLinks(for: latest)
     }
 
     private func content(_ record: RoastRecord) -> some View {
@@ -486,11 +498,13 @@ struct RoastDetailView: View {
         VStack(alignment: .leading, spacing: 12) {
             SectionTitle(title: "目标曲线")
             CapsuleButton("用这一锅生成目标曲线", style: .secondary, enabled: record.samples.count >= 2) {
+                let created = curves.add(from: record)
                 if central.followState == .active {
-                    central.stopFollowing()
+                    curveMessage = "已保存曲线「\(created.name)」（正在跟随当前曲线，未自动切换）。"
+                } else {
+                    central.selectedCurve = created
+                    curveMessage = "已生成并选为当前目标曲线。回到「烘焙」页或打开「目标曲线」面板就可以开始跟随。"
                 }
-                central.selectedCurve = curves.add(from: record)
-                curveMessage = "已生成并选为当前目标曲线。回到「烘焙」页或打开「目标曲线」面板就可以开始跟随。"
             }
             if let curveMessage {
                 Text(curveMessage)

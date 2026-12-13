@@ -108,10 +108,13 @@ final class RoastStore: ObservableObject {
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             data = try encoder.encode(record)
         }
-        let rawName = record.beanName.isEmpty ? "烘豆记录" : record.beanName
-        let safeName = rawName
-            .replacingOccurrences(of: "/", with: "-")
-            .replacingOccurrences(of: ":", with: "-")
+        let rawName = record.beanName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let invalidChars = CharacterSet(charactersIn: "/\\:*?\"<>|\r\n")
+        let replaced = rawName
+            .components(separatedBy: invalidChars)
+            .joined(separator: "-")
+            .trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+        let safeName = replaced.isEmpty ? "烘豆记录" : replaced
         let name = "\(safeName)-\(Format.isoDate(record.startedAt)).\(format.fileExtension)"
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
         try data.write(to: url, options: .atomic)

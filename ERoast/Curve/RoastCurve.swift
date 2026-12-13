@@ -101,32 +101,77 @@ enum AlogReader {
         guard let object = parse(text) as? [String: Any] else {
             throw ReaderError.notDictionary
         }
-        let values = (object["temp2"] as? [Any]) ?? (object["bt"] as? [Any]) ?? []
-        let beanTemperatures = values.compactMap { value -> Double? in
-            if let number = value as? NSNumber { return number.doubleValue }
-            if let string = value as? String { return Double(string) }
-            return nil
-        }
-        guard !beanTemperatures.isEmpty else { throw ReaderError.noBeanTemperatures }
+        let rawValues = (object["temp2"] as? [Any]) ?? (object["bt"] as? [Any]) ?? []
+        let rawTimesAny = object["timex"] as? [Any]
+        let hasAlignedTimes = rawTimesAny?.count == rawValues.count
 
-        // 采样间隔不是 1 秒时，按时间轴插值成每秒一个点
-        var temperatures = beanTemperatures
-        if let rawTimes = object["timex"] as? [Any], rawTimes.count == beanTemperatures.count, rawTimes.count >= 2 {
-            let seconds = rawTimes.compactMap { ($0 as? NSNumber)?.doubleValue }
-            if seconds.count == beanTemperatures.count {
-                let step = seconds[1] - seconds[0]
-                if abs(step - 1) > 0.001, step > 0 {
-                    let last = Int(seconds[seconds.count - 1].rounded(.up))
+        var rawTemps: [Double] = []
+        var rawTimes: [Double] = []
+        rawTemps.reserveCapacity(rawValues.count)
+        if hasAlignedTimes { rawTimes.reserveCapacity(rawValues.count) }
+
+        for index in rawValues.indices {
+            let parsedTemp: Double?
+            if let number = rawValues[index] as? NSNumber {
+                parsedTemp = number.doubleValue
+            } else if let string = rawValues[index] as? String {
+                parsedTemp = Double(string)
+            } else {
+                parsedTemp = nil
+            }
+            guard let temp = parsedTemp else { continue }
+            rawTemps.append(temp)
+            if hasAlignedTimes, let time = (rawTimesAny?[index] as? NSNumber)?.doubleValue {
+                rawTimes.append(time)
+            }
+        }
+        guard !rawTemps.isEmpty else { throw ReaderError.noBeanTemperatures }
+
+        let alignedTimes = rawTimes.count == rawTemps.count ? rawTimes : []
+
+        // Artisan 的 timeindex = [CHARGE, DRY, FCs, FCe, SCs, SCe, DROP, COOL]。
+        // 真实 .alog 常在投豆前含预热段、出豆后含冷却段，需要按 CHARGE…DROP 切片并把投豆对齐到 0 秒。
+        let timeindex = (object["timeindex"] as? [Any])?.compactMap { ($0 as? NSNumber)?.intValue } ?? []
+        let chargeIndex: Int = {
+            guard let idx = timeindex.first, idx >= 0, idx < rawTemps.count else { return 0 }
+            return idx
+        }()
+        let dropIndex: Int = {
+            guard timeindex.count > 6 else { return rawTemps.count - 1 }
+            let idx = timeindex[6]
+            guard idx > chargeIndex, idx < rawTemps.count else { return rawTemps.count - 1 }
+            return idx
+        }()
+
+        let slicedTemps = Array(rawTemps[chargeIndex...dropIndex])
+        let chargeTime: Double = alignedTimes.isEmpty ? Double(chargeIndex) : alignedTimes[chargeIndex]
+
+        // 采样不是精确的 0, 1, 2, ... 秒网格时，按相对投豆的时间轴插值成每秒一个点
+        var temperatures = slicedTemps
+        if !alignedTimes.isEmpty, slicedTemps.count >= 2 {
+            let relativeSeconds = alignedTimes[chargeIndex...dropIndex].map { $0 - chargeTime }
+            let isExactOneSecondGrid = relativeSeconds.enumerated().allSatisfy { idx, sec in
+                abs(sec - Double(idx)) <= 0.001
+            }
+            if !isExactOneSecondGrid, let lastTime = relativeSeconds.last, lastTime > 0 {
+                let last = Int(lastTime.rounded(.up))
+                if last <= 14_400 {
                     temperatures = (0...max(1, last)).map { second in
-                        interpolate(seconds, beanTemperatures, at: Double(second))
+                        interpolate(relativeSeconds, slicedTemps, at: Double(second))
                     }
                 }
             }
         }
 
-        // 解析 .alog 自带的事件标记（脱水 / 一爆 / 一爆末 / 二爆 / 出豆）
-        let rawSeconds: [Double] = (object["timex"] as? [Any])?.compactMap { ($0 as? NSNumber)?.doubleValue } ?? []
-        let markers = extractMarkers(from: object, timex: rawSeconds, maxSecond: max(0, temperatures.count - 1))
+        // 解析 .alog 自带的事件标记（脱水 / 一爆 / 一爆末 / 二爆 / 出豆），统一对齐到投豆后秒数
+        let markers = extractMarkers(
+            from: object,
+            timeindex: timeindex,
+            timex: alignedTimes,
+            chargeIndex: chargeIndex,
+            chargeTime: chargeTime,
+            maxSecond: max(0, temperatures.count - 1)
+        )
 
         return ImportedAlog(
             title: object["title"] as? String ?? "",
@@ -136,11 +181,17 @@ enum AlogReader {
         )
     }
 
-    /// 优先从 computed（DRY_time / FCs_time / FCe_time / SCs_time / DROP_time）读取，
-    /// 缺失时再从 Artisan 标准 timeindex 数组（[CHARGE, DRY, FCs, FCe, SCs, SCe, DROP, COOL]）回退读取。
-    private static func extractMarkers(from object: [String: Any], timex: [Double], maxSecond: Int) -> [RoastCurve.Marker] {
+    /// 优先从 computed（DRY_time / FCs_time / FCe_time / SCs_time / DROP_time，本身已相对 CHARGE 计秒）读取，
+    /// 缺失时再从 Artisan 标准 timeindex 数组（[CHARGE, DRY, FCs, FCe, SCs, SCe, DROP, COOL]）回退并扣除 CHARGE 时间。
+    private static func extractMarkers(
+        from object: [String: Any],
+        timeindex: [Int],
+        timex: [Double],
+        chargeIndex: Int,
+        chargeTime: Double,
+        maxSecond: Int
+    ) -> [RoastCurve.Marker] {
         let computed = object["computed"] as? [String: Any]
-        let timeindex = (object["timeindex"] as? [Any])?.compactMap { ($0 as? NSNumber)?.intValue } ?? []
 
         func numberValue(_ key: String) -> Int? {
             if let num = computed?[key] as? NSNumber { return Int(num.doubleValue.rounded()) }
@@ -151,11 +202,11 @@ enum AlogReader {
         func secondFromTimeindex(_ slot: Int) -> Int? {
             guard slot < timeindex.count else { return nil }
             let idx = timeindex[slot]
-            guard idx > 0 else { return nil }
+            guard idx > chargeIndex else { return nil }
             if idx < timex.count {
-                return Int(timex[idx].rounded())
+                return Int((timex[idx] - chargeTime).rounded())
             }
-            return idx
+            return idx - chargeIndex
         }
 
         let specs: [(key: String, slot: Int, label: String)] = [
@@ -188,19 +239,87 @@ enum AlogReader {
         return ys[low] + (ys[high] - ys[low]) * ratio
     }
 
-    /// 先按 JSON 解析；不行再把 Python 字典的写法改成 JSON
+    /// 先按 JSON 解析；不行再把 Python 字典的写法改成 JSON（正确处理字符串内的单/双引号与转义）
     static func parse(_ text: String) -> Any? {
         if let object = try? JSONSerialization.jsonObject(with: Data(text.utf8)), object is [String: Any] {
             return object
         }
-        let fixed = convertPythonLiterals(text)
-            .replacingOccurrences(of: "'", with: "\"")
+        let fixed = pythonDictToJSON(text)
         return try? JSONSerialization.jsonObject(with: Data(fixed.utf8))
+    }
+
+    /// 把 Python 字典字面量安全转成 JSON：
+    /// - 单引号字符串转双引号，保留内容里的 `'`，转义未转义的 `"`；
+    /// - 字符串外的 `True` / `False` / `None` 转成 `true` / `false` / `null`；
+    /// - 字符串外的元组括号 `(` / `)` 转成 `[` / `]`。
+    static func pythonDictToJSON(_ text: String) -> String {
+        let withLiterals = convertPythonLiterals(text)
+        var out = ""
+        out.reserveCapacity(withLiterals.count + 32)
+
+        enum Quote { case none, single, double }
+        var quote: Quote = .none
+        var escaped = false
+
+        for ch in withLiterals {
+            switch quote {
+            case .none:
+                if ch == "'" {
+                    quote = .single
+                    out.append("\"")
+                } else if ch == "\"" {
+                    quote = .double
+                    out.append("\"")
+                } else if ch == "(" {
+                    out.append("[")
+                } else if ch == ")" {
+                    out.append("]")
+                } else {
+                    out.append(ch)
+                }
+            case .single:
+                if escaped {
+                    if ch == "'" {
+                        out.append("'")
+                    } else if ch == "\"" || ch == "\\" || ch == "/" || ch == "b" || ch == "f" || ch == "n" || ch == "r" || ch == "t" || ch == "u" {
+                        out.append("\\")
+                        out.append(ch)
+                    } else {
+                        out.append("\\\\")
+                        out.append(ch)
+                    }
+                    escaped = false
+                } else if ch == "\\" {
+                    escaped = true
+                } else if ch == "'" {
+                    quote = .none
+                    out.append("\"")
+                } else if ch == "\"" {
+                    out.append("\\\"")
+                } else {
+                    out.append(ch)
+                }
+            case .double:
+                if escaped {
+                    out.append("\\")
+                    out.append(ch)
+                    escaped = false
+                } else if ch == "\\" {
+                    escaped = true
+                } else if ch == "\"" {
+                    quote = .none
+                    out.append("\"")
+                } else {
+                    out.append(ch)
+                }
+            }
+        }
+        return out
     }
 
     /// 把字符串外面的 True / False / None 换成 JSON 的写法，引号里面的内容不动
     static func convertPythonLiterals(_ text: String) -> String {
-        let pattern = "'(?:[^'\\\\]|\\\\.)*'|\\b(False|True|None)\\b"
+        let pattern = "'(?:[^'\\\\]|\\\\.)*'|\"(?:[^\"\\\\]|\\\\.)*\"|\\b(False|True|None)\\b"
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return text }
         let nsText = text as NSString
         var result = ""

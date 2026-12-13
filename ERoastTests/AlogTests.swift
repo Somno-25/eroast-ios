@@ -78,6 +78,44 @@ final class AlogTests: XCTestCase {
         XCTAssertEqual(imported.markers.map(\.second), [180, 420, 500])
     }
 
+    func testSlicesChargeToDropAndAlignsMarkers() throws {
+        // 含 3 秒预热段（index 0..2）与 2 秒冷却段（index 8..9），CHARGE 在 index 3（t=30s），DROP 在 index 7（t=70s）
+        let text = """
+        {
+          "beans": "预热测试",
+          "timex": [0, 10, 20, 30, 40, 50, 60, 70, 80, 90],
+          "temp2": [100, 120, 150, 185, 140, 165, 195, 208, 170, 120],
+          "timeindex": [3, 5, 6, 0, 0, 0, 7, 0]
+        }
+        """
+        let imported = try AlogReader.read(text)
+        // 投豆(30s) 到 出豆(70s) 共 40 秒 → 41 个逐秒点
+        XCTAssertEqual(imported.beanTemperatures.count, 41)
+        XCTAssertEqual(imported.beanTemperatures.first ?? 0, 185, accuracy: 0.001)
+        XCTAssertEqual(imported.beanTemperatures.last ?? 0, 208, accuracy: 0.001)
+        XCTAssertEqual(imported.markers.map(\.label), ["脱水", "一爆", "出豆"])
+        XCTAssertEqual(imported.markers.map(\.second), [20, 30, 40])
+    }
+
+    func testInterpolatesUnevenIntervalsEvenWhenFirstStepIsOneSecond() throws {
+        let text = """
+        {"timex": [0, 1, 3, 5], "temp2": [100, 102, 106, 110], "beans": "uneven"}
+        """
+        let imported = try AlogReader.read(text)
+        XCTAssertEqual(imported.beanTemperatures.count, 6)
+        XCTAssertEqual(imported.beanTemperatures[2], 104, accuracy: 0.001)
+        XCTAssertEqual(imported.beanTemperatures[4], 108, accuracy: 0.001)
+    }
+
+    func testParsesPythonDictWithApostrophesAndDoubleQuotes() throws {
+        let text = """
+        {'beans': 'Ethiopia\\'s 20" Lot', 'timex': [0, 1], 'temp2': [180.0, 175.0], 'flag': True, 'none': None}
+        """
+        let imported = try AlogReader.read(text)
+        XCTAssertEqual(imported.beans, "Ethiopia's 20\" Lot")
+        XCTAssertEqual(imported.beanTemperatures, [180.0, 175.0])
+    }
+
     func testReportsUnusableFiles() {
         XCTAssertThrowsError(try AlogReader.read("{not json")) { error in
             XCTAssertEqual(error as? AlogReader.ReaderError, .notDictionary)

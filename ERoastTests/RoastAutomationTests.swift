@@ -23,8 +23,36 @@ final class RoastAutomationTests: XCTestCase {
 
         // 达到 150 ℃：切换到目标风力 80.0% (800)
         XCTAssertEqual(auto.evaluateAutoWind(config: config, second: 100, beanTemp: 150.0, currentWindRaw: 600), 800)
-        // 回读已经变成 800：2 秒后不再补发
+        // 回读已经变成 800：2 秒后校验通过并关闭校验窗口
         XCTAssertNil(auto.evaluateAutoWind(config: config, second: 103, beanTemp: 155.0, currentWindRaw: 800))
+        // 校验关闭后哪怕读数变化，也不会再被旧阶段强行覆盖回 800
+        XCTAssertNil(auto.evaluateAutoWind(config: config, second: 110, beanTemp: 160.0, currentWindRaw: 750))
+        // 进入目标阶段后豆温轻微回落到触发点以下，不会切回起始风力
+        XCTAssertNil(auto.evaluateAutoWind(config: config, second: 112, beanTemp: 149.5, currentWindRaw: 750))
+    }
+
+    func testManualWindAdjustmentOverridesAutoWindForCurrentRoast() {
+        var auto = RoastAutomation()
+        let config = RoastAutomation.AutoWindConfig(
+            enabled: true,
+            triggerTemp: 150,
+            startPower: 65,
+            targetPower: 80
+        )
+
+        // 第 1 秒自动下发起始风力 65%
+        XCTAssertEqual(auto.evaluateAutoWind(config: config, second: 1, beanTemp: 110, currentWindRaw: 500), 650)
+        // 第 3 秒回读 650 确认生效
+        XCTAssertNil(auto.evaluateAutoWind(config: config, second: 3, beanTemp: 115, currentWindRaw: 650))
+        // 用户手动调成 70%（700）
+        auto.noteManualWindAdjustment()
+        XCTAssertNil(auto.evaluateAutoWind(config: config, second: 4, beanTemp: 120, currentWindRaw: 700))
+        // 后续跨过 150 ℃ 触发温度也不会再覆盖用户的手动风力
+        XCTAssertNil(auto.evaluateAutoWind(config: config, second: 120, beanTemp: 160, currentWindRaw: 700))
+
+        // 下一锅 reset 后自动风力恢复生效
+        auto.reset()
+        XCTAssertEqual(auto.evaluateAutoWind(config: config, second: 1, beanTemp: 110, currentWindRaw: 700), 650)
     }
 
     func testAutoWindDisabledOrZeroSecondDoesNothing() {

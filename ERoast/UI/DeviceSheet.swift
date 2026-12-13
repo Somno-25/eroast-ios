@@ -17,7 +17,8 @@ struct DeviceSheet: View {
     }
 
     private var isConnecting: Bool {
-        central.stage != nil
+        if case .connecting = central.link { return true }
+        return central.stage != nil
     }
 
     var body: some View {
@@ -31,7 +32,7 @@ struct DeviceSheet: View {
                         deviceList
                     }
                     Hairline()
-                    diagnostics
+                    DeviceDiagnosticsSection(diagnostics: central.diagnostics, isReady: isReady)
                 }
                 .padding(.horizontal, 24)
                 .padding(.bottom, 32)
@@ -171,14 +172,25 @@ struct DeviceSheet: View {
         .buttonStyle(PressFeedback())
     }
 
-    // MARK: - 排查问题
+    // MARK: - 排查问题（独立观察 diagnostics，避免高频日志/寄存器更新拖累主页面）
+}
+
+private struct DeviceDiagnosticsSection: View {
+    @ObservedObject var diagnostics: ERoastDiagnostics
+    let isReady: Bool
+
+    private static let timeFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm:ss"
+        return formatter
+    }()
 
     /// 暂停通讯记录时显示的那一份；nil 表示跟着实时更新
     @State private var frozenLog: [ERoastCentral.LogEvent]?
     @State private var copied = false
 
     /// 平时不占地方，出问题时才展开
-    private var diagnostics: some View {
+    var body: some View {
         DisclosureSection("排查问题用的记录") {
             VStack(alignment: .leading, spacing: 16) {
                 HStack {
@@ -187,7 +199,7 @@ struct DeviceSheet: View {
                         .foregroundStyle(Theme.fg2)
                     Spacer()
                     Button(copied ? "已复制" : "复制") {
-                        UIPasteboard.general.string = lines(central.notes)
+                        UIPasteboard.general.string = lines(diagnostics.notes)
                         copied = true
                         Task {
                             try? await Task.sleep(for: .seconds(2))
@@ -197,15 +209,15 @@ struct DeviceSheet: View {
                     .font(Theme.text(12, .medium))
                     .foregroundStyle(Theme.fg)
                     .buttonStyle(.plain)
-                    .disabled(central.notes.isEmpty)
+                    .disabled(diagnostics.notes.isEmpty)
                 }
-                ForEach(central.notes.prefix(30)) { event in
+                ForEach(diagnostics.notes.prefix(30)) { event in
                     Text(event.text)
                         .font(Theme.text(12))
                         .foregroundStyle(Theme.fg2)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                if central.notes.isEmpty {
+                if diagnostics.notes.isEmpty {
                     Text("还没有记录")
                         .font(Theme.text(12))
                         .foregroundStyle(Theme.fg3)
@@ -215,12 +227,12 @@ struct DeviceSheet: View {
                     VStack(alignment: .leading, spacing: 8) {
                         // 连着烘豆机时每一帧都在往里加，记录会不停往上跳；可以暂停下来慢慢看
                         Button(frozenLog == nil ? "暂停刷新" : "继续刷新") {
-                            frozenLog = frozenLog == nil ? central.log : nil
+                            frozenLog = frozenLog == nil ? diagnostics.log : nil
                         }
                         .font(Theme.text(12, .medium))
                         .foregroundStyle(Theme.fg)
                         .buttonStyle(.plain)
-                        let events = frozenLog ?? central.log
+                        let events = frozenLog ?? diagnostics.log
                         ForEach(events.prefix(40)) { event in
                             HStack(alignment: .firstTextBaseline, spacing: 10) {
                                 Text(Self.timeFormatter.string(from: event.time))
@@ -243,7 +255,7 @@ struct DeviceSheet: View {
                         registerGrid
                     }
                 }
-                Text("通讯 · 发送 \(central.stats.sent)  接收 \(central.stats.received)  超时 \(central.stats.timeouts)  异常 \(central.stats.badFrames)")
+                Text("通讯 · 发送 \(diagnostics.stats.sent)  接收 \(diagnostics.stats.received)  超时 \(diagnostics.stats.timeouts)  异常 \(diagnostics.stats.badFrames)")
                     .font(Theme.text(12))
                     .foregroundStyle(Theme.fg3)
             }
@@ -278,7 +290,7 @@ struct DeviceSheet: View {
                 .font(Theme.text(12))
                 .foregroundStyle(Theme.fg2)
             Spacer()
-            Text(central.registers[address].map { String($0) } ?? "--")
+            Text(diagnostics.registers[address].map { String($0) } ?? "--")
                 .font(Theme.number(12, .medium))
                 .foregroundStyle(Theme.fg)
         }

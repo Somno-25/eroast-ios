@@ -11,6 +11,7 @@ struct CurveSheet: View {
 
     @State private var showImporter = false
     @State private var confirmDelete: RoastCurve?
+    @State private var confirmSwitch: RoastCurve?
     @State private var importError: String?
     @State private var pullingCloud = false
     @State private var cloudMessage: String?
@@ -42,9 +43,16 @@ struct CurveSheet: View {
                 switch result {
                 case .success(let url):
                     central.note("文件选择器返回了 \(url.lastPathComponent)")
-                    // 导入成功就选中它，回到烘焙页
+                    // 正在跟随时只入库不切曲线也不关闭 PID；非跟随时直接选中并回烘焙页
+                    let wasFollowing = central.followState == .active
                     importError = central.importCurve(at: url)
-                    if importError == nil { isPresented = false }
+                    if importError == nil {
+                        if wasFollowing {
+                            cloudMessage = "已导入曲线（正在跟随当前曲线，未自动切换）。"
+                        } else {
+                            isPresented = false
+                        }
+                    }
                 case .failure(let error):
                     central.note("文件选择器出错：\(error.localizedDescription)")
                     importError = error.localizedDescription
@@ -61,6 +69,22 @@ struct CurveSheet: View {
         ), titleVisibility: .visible) {
             Button("删除", role: .destructive) {
                 if let curve = confirmDelete { delete(curve) }
+            }
+        }
+        .confirmationDialog(
+            "正在跟随当前曲线，切换到「\(confirmSwitch?.name ?? "")」将停止跟随并关闭 PID。",
+            isPresented: Binding(
+                get: { confirmSwitch != nil },
+                set: { if !$0 { confirmSwitch = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("停止跟随并切换", role: .destructive) {
+                if let curve = confirmSwitch {
+                    central.stopFollowing()
+                    central.selectedCurve = curve
+                    isPresented = false
+                }
             }
         }
         .alert("导入失败", isPresented: Binding(
@@ -99,12 +123,12 @@ struct CurveSheet: View {
                 CapsuleButton(pullingCloud ? "正在拉取云端曲线…" : "拉取云端 / AI 曲线", style: .primary, enabled: !pullingCloud) {
                     pullCloudCurves()
                 }
-                if let cloudMessage {
-                    Text(cloudMessage)
-                        .font(Theme.text(12))
-                        .foregroundStyle(Theme.fg2)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+            }
+            if let cloudMessage {
+                Text(cloudMessage)
+                    .font(Theme.text(12))
+                    .foregroundStyle(Theme.fg2)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Text("点「导入」后在「文件」里找到 .alog 就能导入；也可以在「文件」里长按 .alog，选「共享 → 烘豆」，或者把它拷贝到「我的 iPhone → 烘豆」文件夹，app 会自动导入。")
                 .font(Theme.text(12))
@@ -163,21 +187,23 @@ struct CurveSheet: View {
 
     // MARK: - 操作
 
-    /// 选中一条曲线并回到烘焙页
+    /// 选中一条曲线并回到烘焙页；正在跟随时二次确认，避免误触直接关 PID
     private func select(_ curve: RoastCurve) {
         if central.followState == .active, central.selectedCurve?.id != curve.id {
-            // 正在跟随的是另一条：换曲线之前先停
-            central.stopFollowing()
+            confirmSwitch = curve
+            return
         }
         central.selectedCurve = curve
         isPresented = false
     }
 
     private func makeCurve() {
+        let created = curves.add(from: central.liveRecord)
         if central.followState == .active {
-            central.stopFollowing()
+            cloudMessage = "已用当前记录生成曲线「\(created.name)」（正在跟随当前曲线，未自动切换）。"
+            return
         }
-        central.selectedCurve = curves.add(from: central.liveRecord)
+        central.selectedCurve = created
         isPresented = false
     }
 
@@ -195,13 +221,12 @@ struct CurveSheet: View {
                     for curve in remote.reversed() {
                         curves.upsert(curve)
                     }
-                    if let newest = remote.first {
-                        if central.followState == .active, central.selectedCurve?.id != newest.id {
-                            central.stopFollowing()
-                        }
+                    if central.followState == .active {
+                        cloudMessage = "已同步 \(remote.count) 条云端曲线（正在跟随当前曲线，未自动切换）。"
+                    } else if let newest = remote.first {
                         central.selectedCurve = newest
+                        cloudMessage = "已同步 \(remote.count) 条云端曲线，并选中「\(newest.name)」。"
                     }
-                    cloudMessage = "已同步 \(remote.count) 条云端曲线，并选中「\(remote.first?.name ?? "")」。"
                 }
             } catch {
                 cloudMessage = "拉取失败：\(error.localizedDescription)"

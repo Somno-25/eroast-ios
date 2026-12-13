@@ -44,28 +44,39 @@ struct RoastAutomation {
     private(set) var appliedWindPhase: WindPhase?
     private(set) var lastWindCommandRaw: Int?
     private(set) var lastWindCommandSecond: Int?
+    private(set) var windVerificationPending = false
     private(set) var windRetriedForCurrentPhase = false
+    /// 本锅内用户手动调节过风力后，暂停自动风力，避免自动逻辑把用户手调的风速又改回去
+    private(set) var manualWindOverride = false
     private(set) var autoDropTriggered = false
 
     mutating func reset() {
         appliedWindPhase = nil
         lastWindCommandRaw = nil
         lastWindCommandSecond = nil
+        windVerificationPending = false
         windRetriedForCurrentPhase = false
+        manualWindOverride = false
         autoDropTriggered = false
     }
 
+    /// 用户手动加减或直接修改风力时调用：本锅不再自动覆盖风力。
+    mutating func noteManualWindAdjustment() {
+        manualWindOverride = true
+        windVerificationPending = false
+    }
+
     /// 评估当前秒是否需要写风力寄存器（返回 R12 原始值 ×0.1 %，nil 表示无需写入）。
-    /// - 首次或豆温跨过触发温度时发出新风力；
-    /// - 发出 2 秒后若机器回读的 R12 仍与目标不一致，补发一次（与官方 app 一致）。
+    /// - 首次或豆温跨过触发温度时发出新风力（一旦进入目标风力阶段，不再因豆温抖动切回起始风力）；
+    /// - 发出 2 秒后若机器回读的 R12 仍与目标不一致，补发一次；回读一致即结束本阶段校验，不再反复覆盖手动风力。
     mutating func evaluateAutoWind(
         config: AutoWindConfig,
         second: Int,
         beanTemp: Double,
         currentWindRaw: UInt16?
     ) -> Int? {
-        guard config.enabled, second > 0 else { return nil }
-        let desiredPhase: WindPhase = beanTemp < config.triggerTemp ? .start : .target
+        guard config.enabled, second > 0, !manualWindOverride else { return nil }
+        let desiredPhase: WindPhase = (appliedWindPhase == .target || beanTemp >= config.triggerTemp) ? .target : .start
         let percent = desiredPhase == .start ? config.startPower : config.targetPower
         let desiredRaw = Int((min(100, max(0, percent)) * 10).rounded())
 
@@ -73,20 +84,27 @@ struct RoastAutomation {
             appliedWindPhase = desiredPhase
             lastWindCommandRaw = desiredRaw
             lastWindCommandSecond = second
+            windVerificationPending = true
             windRetriedForCurrentPhase = false
             return desiredRaw
         }
 
-        // 写完 2 秒后回读核对一次：不一致则补发
-        if !windRetriedForCurrentPhase,
+        // 写完 2 秒后回读核对一次：一致就关闭校验；不一致最多补发一次
+        if windVerificationPending,
            let sentSecond = lastWindCommandSecond,
            let sentRaw = lastWindCommandRaw,
            second - sentSecond >= 2,
-           let actual = currentWindRaw,
-           Int(actual) != sentRaw {
-            windRetriedForCurrentPhase = true
-            lastWindCommandSecond = second
-            return sentRaw
+           let actual = currentWindRaw {
+            if Int(actual) == sentRaw {
+                windVerificationPending = false
+                return nil
+            }
+            if !windRetriedForCurrentPhase {
+                windRetriedForCurrentPhase = true
+                lastWindCommandSecond = second
+                return sentRaw
+            }
+            windVerificationPending = false
         }
 
         return nil

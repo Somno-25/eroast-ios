@@ -43,6 +43,23 @@ enum RegisterMap {
     /// 火力、风力寄存器的上限：×0.1 %，即 100.0 %（与官方 app 的 0–100 范围一致）
     static let powerLimit = 1000
 
+    /// 合理烘焙计时上限（4 小时）：机器未就绪或异常读数（如 0xFFFF）不应当成真实秒数
+    static let maxPlausibleRoastSeconds = 14_400
+
+    /// 加热状态下固件对风力 R12 强制维持的硬件下限（×0.1 %，来自 R28 最低风力）；待机时无下限。
+    static func effectiveMinWindRaw(telemetry: Telemetry?) -> Int {
+        guard let telemetry else { return 0 }
+        let isHeating = (telemetry.firePower ?? 0) > 0 || telemetry.pidEnabled == true
+        guard isHeating, let minWind = telemetry.minWindPower, minWind > 0 else { return 0 }
+        return min(powerLimit, Int((minWind * 10).rounded()))
+    }
+
+    /// 计算步进调节后的合法原始值（自动钳制在 [minRaw, powerLimit]）。
+    static func steppedPowerRaw(base: Int, delta: Int, minRaw: Int = 0) -> Int {
+        let lower = min(powerLimit, max(0, minRaw))
+        return min(powerLimit, max(lower, base + delta))
+    }
+
     /// 批与批之间、一轮结束后的间隔（纳秒）。缩短空等让实时读数和按钮响应都更快。
     static let batchGap: UInt64 = 120_000_000
     static let cycleGap: UInt64 = 200_000_000
@@ -65,7 +82,7 @@ struct Telemetry: Equatable {
     var paramP: Int?
     var paramI: Int?
     var paramD: Int?
-    var windDelay: Int?
+    var windDelay: Double?      // %（×0.1，风力变化延迟/阻尼）
     var minWindPower: Double?   // %
     var hotPowerLimit: Double?  // %
 
@@ -78,7 +95,10 @@ struct Telemetry: Equatable {
             return value
         }
 
-        seconds = raw(RegisterMap.Address.roastTime).map { Int($0) }
+        seconds = raw(RegisterMap.Address.roastTime).flatMap {
+            let value = Int($0)
+            return value <= RegisterMap.maxPlausibleRoastSeconds ? value : nil
+        }
         beanTemp = temperature(RegisterMap.Address.beanTemp).map { $0 + temperatureOffset }
         targetTemp = temperature(RegisterMap.Address.targetTemp)
         firePower = tenths(RegisterMap.Address.firePower)
@@ -88,7 +108,7 @@ struct Telemetry: Equatable {
         paramP = raw(RegisterMap.Address.paramP).map { Int($0) }
         paramI = raw(RegisterMap.Address.paramI).map { Int($0) }
         paramD = raw(RegisterMap.Address.paramD).map { Int($0) }
-        windDelay = raw(RegisterMap.Address.windDelay).map { Int($0) }
+        windDelay = tenths(RegisterMap.Address.windDelay)
         minWindPower = tenths(RegisterMap.Address.minWindPower)
         hotPowerLimit = tenths(RegisterMap.Address.hotPowerLimit)
     }

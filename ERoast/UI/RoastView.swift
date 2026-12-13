@@ -9,11 +9,8 @@ struct RoastView: View {
     @Binding var showDevices: Bool
     @Binding var showCurves: Bool
 
-    /// 每秒跳一次，让「数据 N 秒前」保持准确
-    @State private var tick = false
     /// 正在输入的火力或风力寄存器地址（共用一个键盘「完成」按钮，避免出现两个）
     @FocusState private var focusedPowerAddress: Int?
-    private let ticker = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     private static let quickEvents: [RoastEventKind] = [.drying, .firstCrack, .firstCrackEnd, .secondCrack, .drop]
 
@@ -65,7 +62,6 @@ struct RoastView: View {
                 controlBar
             }
         }
-        .onReceive(ticker) { _ in tick.toggle() }
     }
 
     // MARK: - 顶部读数（左大号豆温，右耗时 + PID 胶囊 + 实时 RoR）
@@ -335,8 +331,8 @@ struct RoastView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(PressFeedback())
-        .disabled(!isReady)
-        .opacity(isReady ? 1 : 0.5)
+        .disabled(!central.canMarkEvents)
+        .opacity(central.canMarkEvents ? 1 : 0.45)
     }
 
     @ViewBuilder
@@ -402,17 +398,26 @@ struct RoastView: View {
     }
 
     private func powerControl(_ name: String, address: Int, stepTenths: Int) -> some View {
-        let value = central.commandedValue(at: address).map { Double($0) / 10 }
+        let rawValue = central.commandedValue(at: address)
+        let value = rawValue.map { Double($0) / 10 }
+        let minRaw = (address == RegisterMap.Address.windPower) ? central.effectiveMinWindRaw : 0
+        let canDecrease = rawValue.map { $0 > minRaw } ?? false
+        let canIncrease = rawValue.map { $0 < RegisterMap.powerLimit } ?? false
         return VStack(alignment: .leading, spacing: 6) {
-            Text(name)
-                .font(Theme.text(11))
-                .foregroundStyle(Theme.fg3)
+            HStack(spacing: 4) {
+                Text(name)
+                if minRaw > 0 {
+                    Text("· 最低 \(String(format: "%.0f", Double(minRaw) / 10))%")
+                }
+            }
+            .font(Theme.text(11))
+            .foregroundStyle(Theme.fg3)
             HStack(spacing: 8) {
-                stepButton("minus") {
+                stepButton("minus", enabled: canDecrease) {
                     central.adjust(address, name: name, byTenths: -stepTenths)
                 }
                 PowerField(address: address, name: name, value: value, focusedAddress: $focusedPowerAddress)
-                stepButton("plus") {
+                stepButton("plus", enabled: canIncrease) {
                     central.adjust(address, name: name, byTenths: stepTenths)
                 }
             }
@@ -420,7 +425,7 @@ struct RoastView: View {
         .frame(maxWidth: .infinity)
     }
 
-    private func stepButton(_ symbol: String, action: @escaping () -> Void) -> some View {
+    private func stepButton(_ symbol: String, enabled: Bool = true, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 12, weight: .medium))
@@ -430,6 +435,8 @@ struct RoastView: View {
                 .contentShape(Circle())
         }
         .buttonStyle(PressFeedback())
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.35)
     }
 
     private func sending(_ prefix: String) -> Bool {

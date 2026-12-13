@@ -17,6 +17,7 @@ final class TelemetryTests: XCTestCase {
             (15, 1),        // PID 开
             (20, 1000),
             (21, 6), (22, 1), (23, 8),
+            (24, 200),
             (28, 450),
             (29, 1000)
         ))
@@ -30,6 +31,7 @@ final class TelemetryTests: XCTestCase {
         XCTAssertEqual(telemetry.paramP, 6)
         XCTAssertEqual(telemetry.paramI, 1)
         XCTAssertEqual(telemetry.paramD, 8)
+        XCTAssertEqual(telemetry.windDelay, 20.0)
         XCTAssertEqual(telemetry.minWindPower, 45.0)
         XCTAssertEqual(telemetry.hotPowerLimit, 100.0)
     }
@@ -62,6 +64,27 @@ final class TelemetryTests: XCTestCase {
         XCTAssertEqual(Telemetry(registers: registers((11, 0xFFFF))).firePower, 6553.5)
         // 刚好在范围内的高温仍然保留
         XCTAssertEqual(Telemetry(registers: registers((4, 3000))).beanTemp, 300.0)
+    }
+
+    /// 计时寄存器 R2 读到 0xFFFF 等异常值时应丢弃，不能切锅或中断跟随
+    func testImplausibleRoastTimeIsDropped() {
+        XCTAssertNil(Telemetry(registers: registers((2, 0xFFFF))).seconds)
+        XCTAssertNil(Telemetry(registers: registers((2, 20_000))).seconds)
+        XCTAssertEqual(Telemetry(registers: registers((2, 0))).seconds, 0)
+        XCTAssertEqual(Telemetry(registers: registers((2, 14_400))).seconds, 14_400)
+    }
+
+    /// 加热时最低风力 R28 作为真实下限；待机时不受 R28 限制
+    func testEffectiveMinWindRawAndSteppedClamping() {
+        let heating = Telemetry(registers: registers((11, 500), (28, 650)))
+        XCTAssertEqual(RegisterMap.effectiveMinWindRaw(telemetry: heating), 650)
+        XCTAssertEqual(RegisterMap.steppedPowerRaw(base: 650, delta: -10, minRaw: 650), 650)
+        XCTAssertEqual(RegisterMap.steppedPowerRaw(base: 650, delta: 10, minRaw: 650), 660)
+        XCTAssertEqual(RegisterMap.steppedPowerRaw(base: 995, delta: 10, minRaw: 650), 1000)
+
+        let standby = Telemetry(registers: registers((11, 0), (15, 0), (28, 650)))
+        XCTAssertEqual(RegisterMap.effectiveMinWindRaw(telemetry: standby), 0)
+        XCTAssertEqual(RegisterMap.steppedPowerRaw(base: 650, delta: -10, minRaw: 0), 640)
     }
 }
 
