@@ -9,15 +9,23 @@
       "bundleIdentifier": "com.somno25.eroast",
       "developerName": "Somno",
       "subtitle": "E-Meter 烘豆机伴侣",
-      "localizedDescription": "通过低功耗蓝牙读取 E-Meter 烘豆机的温度、计时、火力和风力，实时画成曲线，自动记录每一锅并可标记一爆、二爆，导出 Artisan .alog。可以导入 Artisan 曲线，让烘豆机按曲线跟随（默认只读取，需要在设置里允许发送指令）。",
+      "localizedDescription": "通过低功耗蓝牙读取 E-Meter 烘豆机的温度、计时、火力和风力，实时画成曲线，自动记录每一锅并可标记脱水、一爆、二爆与出豆，导出 Artisan .alog；支持导入 Artisan 曲线跟随、目标 RoR 接管与直控火风。",
       "iconURL": "https://raw.githubusercontent.com/Somno-25/eroast-ios/source/icon.png",
       "tintColor": "8C5A2B",
-      "version": "0.7.7",
-      "versionDate": "2026-12-07T08:57:30Z",
+      "version": "0.7.8",
+      "versionDate": "2026-12-13T08:04:44Z",
       "versionDescription": "烘豆 ERoast 未签名 IPA（本地 WSL Release 编译，用 Sideloadly / 自签源安装）。",
-      "downloadURL": "https://github.com/Somno-25/eroast-ios/releases/download/v0.7.7.86/ERoast-v0.7.7.86-unsigned.ipa",
-      "size": 694921,
+      "downloadURL": "https://github.com/Somno-25/eroast-ios/releases/download/v0.7.8.87/ERoast-v0.7.8.87-unsigned.ipa",
+      "size": 721204,
       "versions": [
+        {
+          "version": "0.7.8",
+          "buildVersion": "87",
+          "date": "2026-12-13T08:04:44Z",
+          "localizedDescription": "烘豆 ERoast 未签名 IPA（本地 WSL Release 编译，用 Sideloadly / 自签源安装）。",
+          "downloadURL": "https://github.com/Somno-25/eroast-ios/releases/download/v0.7.8.87/ERoast-v0.7.8.87-unsigned.ipa",
+          "size": 721204
+        },
         {
           "version": "0.7.7",
           "buildVersion": "86",
@@ -57,14 +65,6 @@
           "localizedDescription": "烘豆 ERoast 未签名 IPA（本地 WSL Release 编译，用 Sideloadly / 自签源安装）。",
           "downloadURL": "https://github.com/Somno-25/eroast-ios/releases/download/v0.7.3.82/ERoast-v0.7.3.82-unsigned.ipa",
           "size": 680522
-        },
-        {
-          "version": "0.7.2",
-          "buildVersion": "81",
-          "date": "2026-12-07T08:32:18Z",
-          "localizedDescription": "烘豆 ERoast 未签名 IPA（本地 WSL Release 编译，用 Sideloadly / 自签源安装）。",
-          "downloadURL": "https://github.com/Somno-25/eroast-ios/releases/download/v0.7.2.81/ERoast-v0.7.2.81-unsigned.ipa",
-          "size": 680509
         }
       ]
     }
