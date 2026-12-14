@@ -66,8 +66,10 @@ struct RootView: View {
                 central.connectRemembered()
             }
         }
-        // 在「文件」里长按 .alog → 共享 → 烘豆
+        // 1) 灵动岛/锁屏实时活动深链（eroast://roast、eroast://mark/<kind>）
+        // 2) 在「文件」里长按 .alog → 共享 → 烘豆
         .onOpenURL { url in
+            if handleLiveActivityURL(url) { return }
             importError = central.importCurve(at: url)
             showCurves = importError == nil
         }
@@ -170,5 +172,24 @@ struct RootView: View {
         case .connecting, .scanning: return Theme.fg3
         default: return Theme.line2
         }
+    }
+
+    /// 处理灵动岛与锁屏实时活动深链：
+    /// - `eroast://roast`：切回烘焙主屏
+    /// - `eroast://mark/<kind>`：切回烘焙主屏并安全落点（只标记不取消，且仅允许安全阶段事件）
+    private func handleLiveActivityURL(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "eroast" else { return false }
+        tab = .roast
+        showDevices = false
+        showSettings = false
+        showCurves = false
+        if url.host?.lowercased() == "mark" {
+            let raw = url.pathComponents.dropFirst().first ?? ""
+            if let kind = RoastEventKind(rawValue: raw),
+               [.drying, .firstCrack, .firstCrackEnd, .secondCrack].contains(kind) {
+                central.markEventFromLiveActivity(kind)
+            }
+        }
+        return true
     }
 }

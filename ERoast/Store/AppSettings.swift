@@ -20,6 +20,7 @@ final class AppSettings: ObservableObject {
         static let hubURL = "hubURL"
         static let hubToken = "hubToken"
         static let hubAutoSync = "hubAutoSync"
+        static let liveActivityEnabled = "liveActivityEnabled"
     }
 
     /** 豆温整体偏移（℃），用来校准探头 */
@@ -78,6 +79,11 @@ final class AppSettings: ObservableObject {
         didSet { defaults.set(hubAutoSync, forKey: Key.hubAutoSync) }
     }
 
+    /** 烘豆时在灵动岛和锁屏实时活动展示豆温、微曲线与发展率 */
+    @Published var liveActivityEnabled: Bool {
+        didSet { defaults.set(liveActivityEnabled, forKey: Key.liveActivityEnabled) }
+    }
+
     var autoWindConfig: RoastAutomation.AutoWindConfig {
         RoastAutomation.AutoWindConfig(
             enabled: autoWindEnabled,
@@ -113,5 +119,6 @@ final class AppSettings: ObservableObject {
         hubURL = defaults.string(forKey: Key.hubURL) ?? ""
         hubToken = defaults.string(forKey: Key.hubToken) ?? ""
         hubAutoSync = defaults.object(forKey: Key.hubAutoSync) as? Bool ?? true
+        liveActivityEnabled = defaults.object(forKey: Key.liveActivityEnabled) as? Bool ?? true
     }
 }

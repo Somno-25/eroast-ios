@@ -76,6 +76,21 @@
 	<array>
 		<string>bluetooth-central</string>
 	</array>
+	<key>NSSupportsLiveActivities</key>
+	<true/>
+	<key>NSSupportsLiveActivitiesFrequentUpdates</key>
+	<true/>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.somno25.eroast</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>eroast</string>
+			</array>
+		</dict>
+	</array>
 	<!-- 让 app 的文件夹出现在「文件 → 我的 iPhone → 烘豆」里：把 .alog 拷进去就能导入 -->
 	<key>UIFileSharingEnabled</key>
 	<true/>

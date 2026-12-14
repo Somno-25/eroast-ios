@@ -164,7 +164,10 @@ final class ERoastCentral: NSObject, ObservableObject {
     private var rorLastTargetTemp: Double?
     /// 界面上选中的目标曲线，显示为虚线
     @Published var selectedCurve: RoastCurve? {
-        didSet { UserDefaults.standard.set(selectedCurve?.id.uuidString, forKey: ERoastConfig.selectedCurveKey) }
+        didSet {
+            UserDefaults.standard.set(selectedCurve?.id.uuidString, forKey: ERoastConfig.selectedCurveKey)
+            if isRecording { updateLiveActivity(force: true) }
+        }
     }
     private var followCurveID: UUID?
     private var consecutiveWriteFailures = 0
@@ -183,6 +186,7 @@ final class ERoastCentral: NSObject, ObservableObject {
     private var parser = ModbusStreamParser()
     private var recording = RoastRecordingState()
     private var automation = RoastAutomation()
+    private let liveActivity = RoastActivityController()
     private var hubSyncedRecordID: UUID?
 
     private var wantsConnection = false
@@ -258,6 +262,7 @@ final class ERoastCentral: NSObject, ObservableObject {
             return
         }
         guard central == nil else { return }
+        liveActivity.cleanupStaleOnLaunch()
         central = CBCentralManager(delegate: self, queue: .main)
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "--"
         let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "--"
@@ -464,6 +469,7 @@ final class ERoastCentral: NSObject, ObservableObject {
     func disconnect() {
         wantsConnection = false
         teardownConnection()
+        liveActivity.endImmediately()
         stage = nil
         lastError = nil
         link = .idle
@@ -578,7 +584,94 @@ final class ERoastCentral: NSObject, ObservableObject {
             } else {
                 saveProgress(finished: false)
             }
+            updateLiveActivity(finished: finished, force: true)
         }
+    }
+
+    /// 供锁屏实时活动快捷按钮调用：只落点、不误取消，防止连点把刚标好的阶段取消掉。
+    func markEventFromLiveActivity(_ kind: RoastEventKind) {
+        guard [.drying, .firstCrack, .firstCrackEnd, .secondCrack].contains(kind) else { return }
+        guard case .ready = link, recording.isRecording else { return }
+        if recording.events.contains(where: { $0.kind == kind }) {
+            showFeedback(.ok, "\(kind.label)已标记")
+            updateLiveActivity(force: true)
+            return
+        }
+        markEvent(kind)
+        showFeedback(.ok, "已标记\(kind.label)")
+    }
+
+    /// 设置页切换「灵动岛与锁屏实时活动」开关时立即同步。
+    func syncLiveActivityPreference() {
+        if !settings.liveActivityEnabled {
+            liveActivity.endImmediately()
+            return
+        }
+        if recording.isRecording, case .ready = link {
+            updateLiveActivity(force: true)
+        }
+    }
+
+    private func liveActivityTitle() -> String {
+        if let existing = roasts.item(with: recording.recordID),
+           !existing.beanName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return existing.beanName
+        }
+        if let curve = curves.curves.first(where: { $0.id == recording.recordCurveID }) ?? selectedCurve,
+           !curve.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return curve.name
+        }
+        return connectedName.isEmpty ? "E-Meter 烘豆" : connectedName
+    }
+
+    private func activeLiveCurve() -> RoastCurve? {
+        if let id = recording.recordCurveID, let matched = curves.curves.first(where: { $0.id == id }) {
+            return matched
+        }
+        return selectedCurve
+    }
+
+    private func updateLiveActivity(
+        linkOverride: RoastActivityAttributes.LinkStatus? = nil,
+        finished: Bool = false,
+        force: Bool = false
+    ) {
+        guard Demo.screen == nil else { return }
+        let linkState: RoastActivityAttributes.LinkStatus = {
+            if let linkOverride { return linkOverride }
+            if case .ready = link { return .connected }
+            if case .connecting = link { return .reconnecting }
+            return .disconnected
+        }()
+
+        let elapsed = telemetry?.seconds
+            ?? recording.interruptedSecond
+            ?? recording.samples.last?.second
+            ?? 0
+        let beanTemp = telemetry?.beanTemp ?? recording.samples.last?.beanTemp
+        let curve = activeLiveCurve()
+        let curveTarget = curve?.target(at: elapsed)
+        let targetTemp = curveTarget ?? telemetry?.targetTemp ?? recording.samples.last?.targetTemp
+        let pidOn = (telemetry?.pidEnabled == true) || followState == .active || rorTakeoverActive
+
+        liveActivity.sync(
+            roastID: recording.recordID,
+            title: liveActivityTitle(),
+            linkState: linkState,
+            elapsedSeconds: elapsed,
+            beanTemp: beanTemp,
+            targetTemp: targetTemp,
+            ror: recording.ror,
+            firePower: telemetry?.firePower ?? recording.samples.last?.firePower,
+            windPower: telemetry?.windPower ?? recording.samples.last?.windPower,
+            pidEnabled: pidOn,
+            samples: recording.samples,
+            events: recording.events,
+            curve: curve,
+            finished: finished,
+            enabled: settings.liveActivityEnabled,
+            force: force
+        )
     }
 
     /// 把正在记的这一锅写进「记录」。同一锅始终是同一条记录，反复写入不会重复：
@@ -703,9 +796,11 @@ final class ERoastCentral: NSObject, ObservableObject {
                 try await self.writeRegister(address: RegisterMap.Address.pid, value: 1)
                 self.consecutiveWriteFailures = 0
                 self.followState = .active
+                self.updateLiveActivity(force: true)
                 return "计时清零，打开 PID，开始跟随「\(curve.name)」"
             }
             if self.followState == .active { self.followState = .idle }
+            self.updateLiveActivity(force: true)
             return "计时清零（没有选择曲线，没有打开 PID）"
         }
     }
@@ -728,6 +823,7 @@ final class ERoastCentral: NSObject, ObservableObject {
             self.recording.reset(defaultCurveID: self.selectedCurve?.id)
             self.automation.reset()
             self.syncRecordingPublished()
+            self.liveActivity.endImmediately()
             return "地址14=1，地址15=0，地址14=1"
         }
     }
@@ -748,6 +844,7 @@ final class ERoastCentral: NSObject, ObservableObject {
             if shouldSave {
                 self.saveRecord(finished: true)
             }
+            self.updateLiveActivity(finished: true, force: true)
             return "地址14=2"
         }
     }
@@ -895,6 +992,7 @@ final class ERoastCentral: NSObject, ObservableObject {
         followCurveID = nil
         appendLog("停止跟随，关闭 PID")
         sendControl(.pidOff)
+        if isRecording { updateLiveActivity(force: true) }
     }
 
     // MARK: - 目标 RoR 接管控制
@@ -916,6 +1014,7 @@ final class ERoastCentral: NSObject, ObservableObject {
         appendLog(String(format: "开启目标 RoR 接管：%.1f ℃/min（锚点 %.1f ℃）", targetRoR, beanTemp))
         sendControl(.pidOn)
         sendRoRTarget(second: sec, beanTemp: beanTemp)
+        if isRecording { updateLiveActivity(force: true) }
     }
 
     /// 退出目标 RoR 接管并关闭 PID。
@@ -927,6 +1026,7 @@ final class ERoastCentral: NSObject, ObservableObject {
         rorLastTargetTemp = nil
         appendLog("退出目标 RoR 接管，关闭 PID")
         sendControl(.pidOff)
+        if isRecording { updateLiveActivity(force: true) }
     }
 
     /// 接管途中平滑调整目标 RoR（以当前目标温度重新锚定，不产生阶跃跳变）。
@@ -1481,6 +1581,11 @@ final class ERoastCentral: NSObject, ObservableObject {
             appendLog("已自动续接断连前的同一锅记录")
         }
         syncRecordingPublished()
+        if recording.isRecording {
+            updateLiveActivity(force: outcome.startedNewRoast || outcome.resumedRoast)
+        } else if !recording.awaitingStopAfterDrop, liveActivity.isActive {
+            liveActivity.endImmediately()
+        }
 
         if outcome.appendedSample, let beanTemp = telemetry.beanTemp {
             if followState == .active, second > 0 {
@@ -1606,6 +1711,9 @@ final class ERoastCentral: NSObject, ObservableObject {
             let attempt = reconnectAttempts
             lastError = "连接断开，正在第 \(attempt) 次重连…"
             link = .connecting(peripheral.name ?? lastDeviceName)
+            if recording.interruptedSecond != nil {
+                updateLiveActivity(linkOverride: .reconnecting, force: true)
+            }
             reconnectTask?.cancel()
             reconnectTask = Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .seconds(2))
@@ -1614,6 +1722,9 @@ final class ERoastCentral: NSObject, ObservableObject {
             }
         } else {
             lastError = "连接断开：\(error.localizedDescription)"
+            if recording.interruptedSecond != nil {
+                updateLiveActivity(linkOverride: .disconnected, force: true)
+            }
         }
     }
 

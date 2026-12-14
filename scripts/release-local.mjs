@@ -78,7 +78,7 @@ APP="build-rel/Build/Products/Release-iphoneos/ERoast.app"
 test -d "$APP"
 rm -rf /tmp/eroast-ipa && mkdir -p /tmp/eroast-ipa/Payload
 cp -R "$APP" /tmp/eroast-ipa/Payload/
-rm -rf /tmp/eroast-ipa/Payload/ERoast.app/_CodeSignature
+find /tmp/eroast-ipa/Payload -name '_CodeSignature' -type d -exec rm -rf {} +
 (cd /tmp/eroast-ipa && zip -qry "${wslOutIpa}" Payload)
 echo "BUILD_AND_IPA_OK ($(( $(date +%s) - START ))s)"
 ls -lh "${wslOutIpa}"

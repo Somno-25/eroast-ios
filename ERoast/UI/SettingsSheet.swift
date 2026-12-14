@@ -39,6 +39,14 @@ struct SettingsSheet: View {
                         }
                     }
 
+                    group("实时活动") {
+                        SettingRow(title: "灵动岛与锁屏实时活动", subtitle: "烘豆时实时展示豆温、微曲线与发展率；一爆后自动切换发展率，断连时红点提醒") {
+                            Toggle("", isOn: $settings.liveActivityEnabled)
+                                .labelsHidden()
+                                .tint(Theme.fg)
+                        }
+                    }
+
                     autoWindSection
                     autoDropSection
                     machineParamsSection
@@ -80,6 +88,9 @@ struct SettingsSheet: View {
         .onAppear { syncParamsFromDevice() }
         .onChange(of: central.telemetry) { _, _ in
             if !paramsLoaded { syncParamsFromDevice() }
+        }
+        .onChange(of: settings.liveActivityEnabled) { _, _ in
+            central.syncLiveActivityPreference()
         }
         .onChange(of: central.configRevision) { _, _ in
             if refreshingParams {
