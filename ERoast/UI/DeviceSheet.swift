@@ -11,6 +11,7 @@ struct DeviceSheet: View {
     @State private var paramsLoaded = false
     @State private var refreshingParams = false
     @State private var paramsMessage: String?
+    @State private var showPIDTuner = false
 
     private var isReady: Bool {
         if case .ready = central.link { return true }
@@ -57,6 +58,10 @@ struct DeviceSheet: View {
                 refreshingParams = false
                 paramsMessage = "已从烘豆机读回最新参数"
             }
+        }
+        .sheet(isPresented: $showPIDTuner) {
+            PIDTunerSheet(isPresented: $showPIDTuner)
+                .erSheetChrome()
         }
     }
 
@@ -229,6 +234,10 @@ struct DeviceSheet: View {
                     }
                 }
                 .padding(.top, 12)
+                CapsuleButton("在线自动校准 PID…", enabled: isReady && !central.isRecording) {
+                    showPIDTuner = true
+                }
+                .padding(.top, 8)
                 if let feedback = central.controlFeedback, feedback.text.hasPrefix("写入机器参数") {
                     HStack(spacing: 6) {
                         switch feedback.state {

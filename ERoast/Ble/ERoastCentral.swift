@@ -96,6 +96,72 @@ final class ERoastDiagnostics: ObservableObject {
     @Published var channelSummary: String = ""
 }
 
+/// 独立隔离的 PID 在线校准状态容器（仅由校准向导页订阅，避免高频校准状态污染主屏渲染）。
+@MainActor
+final class PIDTunerController: ObservableObject {
+    @Published private(set) var phase: PIDTunerEngine.Phase = .idle
+    @Published private(set) var samples: [PIDTunerEngine.Sample] = []
+    @Published private(set) var elapsedSeconds: Int = 0
+    @Published private(set) var effectiveWindPercent: Double = 60.0
+    @Published private(set) var statusNote: String?
+
+    private var engine = PIDTunerEngine()
+
+    var isRunning: Bool { phase.isRunning }
+    var originalParams: MachineParams { engine.originalParams }
+
+    fileprivate func start(
+        config: PIDTunerEngine.Config,
+        originalParams: MachineParams,
+        hardwareMinWindPercent: Double?
+    ) -> [PIDTunerEngine.Command] {
+        let cmds = engine.start(
+            config: config,
+            originalParams: originalParams,
+            hardwareMinWindPercent: hardwareMinWindPercent
+        )
+        statusNote = nil
+        syncFromEngine()
+        return cmds
+    }
+
+    fileprivate func tick(beanTemp: Double, currentFirePower: Double?) -> [PIDTunerEngine.Command] {
+        let cmds = engine.tick(beanTemp: beanTemp, currentFirePower: currentFirePower)
+        syncFromEngine()
+        return cmds
+    }
+
+    fileprivate func abort(reason: String, emergency: Bool) -> [PIDTunerEngine.Command] {
+        let cmds = engine.abort(reason: reason, emergency: emergency)
+        syncFromEngine()
+        return cmds
+    }
+
+    fileprivate func abortOnDisconnect() {
+        guard phase.isRunning else { return }
+        _ = engine.abort(reason: "蓝牙连接已断开，校准已中止。请在烘豆机面板上确认已停火。", emergency: true)
+        syncFromEngine()
+    }
+
+    func resetToIdle() {
+        guard !phase.isRunning else { return }
+        engine = PIDTunerEngine()
+        statusNote = nil
+        syncFromEngine()
+    }
+
+    fileprivate func setStatusNote(_ note: String?) {
+        statusNote = note
+    }
+
+    private func syncFromEngine() {
+        phase = engine.phase
+        samples = engine.samples
+        elapsedSeconds = engine.elapsedSeconds
+        effectiveWindPercent = engine.effectiveWindPercent
+    }
+}
+
 /// 烘豆机的蓝牙连接：扫描、连接、轮询寄存器，以及控制指令和曲线跟随。
 ///
 /// 平时只读取；用户在「烘焙」页点了启动烘焙、投豆、排豆、停止、火力、风力，或者开始跟随后，才会写寄存器。
@@ -180,6 +246,8 @@ final class ERoastCentral: NSObject, ObservableObject {
 
     /// 诊断面板专用高频状态（通讯帧、操作日志、统计、原始寄存器表）
     let diagnostics = ERoastDiagnostics()
+    /// 在线 PID 自整定专用状态（独立隔离，不影响烘焙主屏刷新）
+    let pidTuner = PIDTunerController()
 
     // MARK: - 内部状态
 
@@ -490,6 +558,7 @@ final class ERoastCentral: NSObject, ObservableObject {
         if recording.isRecording || !recording.samples.isEmpty, let snapshot = telemetry {
             lastDisconnectedTelemetry = snapshot
         }
+        pidTuner.abortOnDisconnect()
         registers.removeAll()
         diagnostics.registers.removeAll()
         telemetry = nil
@@ -1016,6 +1085,95 @@ final class ERoastCentral: NSObject, ObservableObject {
         }
     }
 
+    /// 启动在线 PID 自整定流程（仅在已连接且未烘焙记录时允许，自动备份原参数）。
+    func startPIDTuning(config: PIDTunerEngine.Config) {
+        guard Demo.screen == nil, case .ready = link else {
+            pidTuner.setStatusNote("请先连接烘豆机后再开始 PID 校准。")
+            return
+        }
+        guard !isRecording else {
+            pidTuner.setStatusNote("当前正在烘焙记录中，请等本锅结束并冷却后再校准 PID。")
+            return
+        }
+        guard !pidTuner.isRunning else { return }
+        let snapshot = MachineParams(from: telemetry)
+        if followState == .active {
+            followState = .idle
+            followCurveID = nil
+        }
+        clearRoRTakeover()
+        let commands = pidTuner.start(
+            config: config,
+            originalParams: snapshot,
+            hardwareMinWindPercent: telemetry?.minWindPower
+        )
+        appendLog(String(format: "开始在线 PID 校准：目标 %.0f ℃ · 风力 %.0f %% · 风格 %@（原参数 P=%d I=%d D=%d）",
+                         config.setpointTemp, pidTuner.effectiveWindPercent, config.style.title,
+                         snapshot.paramP, snapshot.paramI, snapshot.paramD))
+        executePIDTunerCommands(commands)
+    }
+
+    /// 紧急停止或手动中止 PID 校准：立刻停火关 PID，并在必要时还原原参数。
+    func abortPIDTuning(reason: String = "用户已手动停止校准，机器已停火。", emergency: Bool = false) {
+        let commands = pidTuner.abort(reason: reason, emergency: emergency)
+        if !commands.isEmpty {
+            appendLog("PID 校准中止：\(reason)")
+            executePIDTunerCommands(commands)
+        }
+    }
+
+    /// 校准完成后一键恢复校准前备份的原始 PID 参数。
+    func restoreOriginalPIDParams() {
+        let original = pidTuner.originalParams
+        writeMachineParams(original)
+        pidTuner.setStatusNote("已将原参数（P=\(original.paramP) · I=\(original.paramI) · D=\(original.paramD)）写回烘豆机。")
+        requestConfigRefresh()
+    }
+
+    private func executePIDTunerCommands(_ commands: [PIDTunerEngine.Command]) {
+        guard Demo.screen == nil, case .ready = link else { return }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            for command in commands {
+                do {
+                    switch command {
+                    case .startHeating(let windRaw, let fireRaw):
+                        try await self.writeRegister(address: RegisterMap.Address.pid, value: 0)
+                        try await self.writeRegister(address: RegisterMap.Address.windPower, value: windRaw)
+                        try await self.writeRegister(address: RegisterMap.Address.startRoast, value: 1)
+                        try await self.writeRegister(address: RegisterMap.Address.firePower, value: fireRaw)
+                    case .setFirePower(let raw):
+                        try await self.writeRegister(address: RegisterMap.Address.firePower, value: raw)
+                    case .enablePID(let targetRaw):
+                        try await self.writeRegister(address: RegisterMap.Address.targetTemp, value: targetRaw)
+                        try await self.writeRegister(address: RegisterMap.Address.pid, value: 1)
+                    case .writePIDParams(let params):
+                        try await self.writeRegister(address: RegisterMap.Address.pidCycle, value: params.pidCycle)
+                        try await self.writeRegister(address: RegisterMap.Address.paramP, value: params.paramP)
+                        try await self.writeRegister(address: RegisterMap.Address.paramI, value: params.paramI)
+                        try await self.writeRegister(address: RegisterMap.Address.paramD, value: params.paramD)
+                        self.appendLog("PID 校准写入候选参数：周期=\(params.pidCycle)ms P=\(params.paramP) I=\(params.paramI) D=\(params.paramD)")
+                    case .setTargetTemp(let raw):
+                        try await self.writeRegister(address: RegisterMap.Address.targetTemp, value: raw)
+                    case .stopHeating:
+                        try await self.writeRegister(address: RegisterMap.Address.stopOrDrop, value: 1)
+                        try? await self.writeRegister(address: RegisterMap.Address.pid, value: 0)
+                        try? await self.writeRegister(address: RegisterMap.Address.stopOrDrop, value: 1)
+                        self.appendLog("PID 校准结束，已发出停火停机指令")
+                    case .restoreOriginalParams(let original):
+                        try await self.writeRegister(address: RegisterMap.Address.pidCycle, value: original.pidCycle)
+                        try await self.writeRegister(address: RegisterMap.Address.paramP, value: original.paramP)
+                        try await self.writeRegister(address: RegisterMap.Address.paramI, value: original.paramI)
+                        try await self.writeRegister(address: RegisterMap.Address.paramD, value: original.paramD)
+                        self.appendLog("PID 校准已恢复原参数：P=\(original.paramP) I=\(original.paramI) D=\(original.paramD)")
+                    }
+                } catch {
+                    self.appendLog("PID 校准写寄存器失败：\(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
     /// 把发生变化的 PID 与保护参数写入烘豆机（逐条 FC06，仅写变更项，避免误覆写未改动的寄存器）。
     func writeMachineParams(_ params: MachineParams) {
         let desired: [(Int, Int)] = [
@@ -1388,6 +1546,9 @@ final class ERoastCentral: NSObject, ObservableObject {
                     if self.telemetryStaleSeconds != stale {
                         self.telemetryStaleSeconds = stale
                     }
+                    if self.pidTuner.isRunning, lag >= 8 {
+                        self.abortPIDTuning(reason: "蓝牙读数超过 8 秒未更新，已中止校准。请在烘豆机面板确认停火。", emergency: true)
+                    }
                 }
                 if self.lastDataAt == nil,
                    !self.didAttemptNotifyRecovery,
@@ -1739,6 +1900,16 @@ final class ERoastCentral: NSObject, ObservableObject {
         let telemetry = Telemetry(registers: registers, temperatureOffset: currentOffset)
         if self.telemetry != telemetry {
             self.telemetry = telemetry
+        }
+        // 在线 PID 校准运行期间独占遥测消费，屏蔽烘焙记录、曲线跟随与自动排豆，防止生成假锅次
+        if pidTuner.isRunning {
+            if let beanTemp = telemetry.beanTemp {
+                let cmds = pidTuner.tick(beanTemp: beanTemp, currentFirePower: telemetry.firePower)
+                if !cmds.isEmpty {
+                    executePIDTunerCommands(cmds)
+                }
+            }
+            return
         }
         guard let second = telemetry.seconds else { return }
         let isHeating = (telemetry.firePower ?? 0) > 0 || telemetry.pidEnabled == true || Demo.screen != nil
