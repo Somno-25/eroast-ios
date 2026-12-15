@@ -5,23 +5,14 @@ struct SettingsSheet: View {
     @EnvironmentObject var central: ERoastCentral
     @EnvironmentObject var settings: AppSettings
     @Binding var isPresented: Bool
-    /// 打开设备面板（看通讯记录和寄存器）
+    /// 打开应用日志页面
     let openDiagnostics: () -> Void
 
-    @State private var machineParams = MachineParams(from: nil)
-    @State private var paramsLoaded = false
-    @State private var refreshingParams = false
-    @State private var paramsMessage: String?
     @State private var hubTestMessage: String?
     @State private var hubTesting = false
     #if os(macOS)
     @ObservedObject private var updater = MacUpdater.shared
     #endif
-
-    private var isReady: Bool {
-        if case .ready = central.link { return true }
-        return false
-    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -54,7 +45,6 @@ struct SettingsSheet: View {
 
                     autoWindSection
                     autoDropSection
-                    machineParamsSection
                     hubSection
 
                     group("控制") {
@@ -93,29 +83,9 @@ struct SettingsSheet: View {
                 .padding(.bottom, 32)
             }
         }
-        .onAppear { syncParamsFromDevice() }
-        .onChange(of: central.telemetry) { _, _ in
-            if !paramsLoaded { syncParamsFromDevice() }
-        }
         .onChange(of: settings.liveActivityEnabled) { _, _ in
             central.syncLiveActivityPreference()
         }
-        .onChange(of: central.configRevision) { _, _ in
-            if refreshingParams {
-                syncParamsFromDevice()
-                refreshingParams = false
-                paramsMessage = "已从烘豆机读回最新参数"
-            }
-        }
-    }
-
-    private func syncParamsFromDevice() {
-        // 必须等第 3 批（R16–R22，含 P）与第 4 批（R23–R29，含最低风力 R28）都读回后再锁定已加载
-        guard let telemetry = central.telemetry,
-              telemetry.paramP != nil,
-              telemetry.minWindPower != nil else { return }
-        machineParams = MachineParams(from: telemetry)
-        paramsLoaded = true
     }
 
     // MARK: - 初始风力与自动风力
@@ -175,89 +145,6 @@ struct SettingsSheet: View {
                             value == 0 ? "关闭" : Format.clock(value)
                         }
                     }
-                }
-            }
-        }
-    }
-
-    // MARK: - 机器参数（PID 与保护）
-
-    private var machineParamsSection: some View {
-        DisclosureSection("机器参数（PID 与保护）") {
-            VStack(alignment: .leading, spacing: 0) {
-                if !isReady {
-                    Caption(text: "连接烘豆机后自动读取当前参数，修改后点下方按钮写入设备。")
-                        .padding(.vertical, 6)
-                }
-                SettingRow(title: "PID 比例 P", subtitle: "寄存器 R21（默认 6）") {
-                    intStepper($machineParams.paramP, step: 1, range: 0...100) { "\($0)" }
-                }
-                Hairline()
-                SettingRow(title: "PID 积分 I", subtitle: "寄存器 R22（默认 1）") {
-                    intStepper($machineParams.paramI, step: 1, range: 0...100) { "\($0)" }
-                }
-                Hairline()
-                SettingRow(title: "PID 微分 D", subtitle: "寄存器 R23（默认 8）") {
-                    intStepper($machineParams.paramD, step: 1, range: 0...100) { "\($0)" }
-                }
-                Hairline()
-                SettingRow(title: "PID 周期", subtitle: "寄存器 R20（默认 1000 ms）") {
-                    intStepper($machineParams.pidCycle, step: 100, range: 100...10000) { "\($0) ms" }
-                }
-                Hairline()
-                SettingRow(title: "风力延迟", subtitle: "寄存器 R24（0–100%，越大风速变化越慢）") {
-                    doubleStepper($machineParams.windDelay, step: 5, range: 0...100, format: "%.0f %%")
-                }
-                Hairline()
-                SettingRow(title: "最低风力（安全下限）", subtitle: "寄存器 R28（加热保护下限，烘豆中风力不能低于此值，默认 45 %）") {
-                    doubleStepper($machineParams.minWindPower, step: 5, range: 0...100, format: "%.0f %%")
-                }
-                Hairline()
-                SettingRow(title: "热端功率上限", subtitle: "寄存器 R29（默认 100 %，需较新固件）") {
-                    doubleStepper($machineParams.hotPowerLimit, step: 5, range: 0...100, format: "%.0f %%")
-                }
-                HStack(spacing: 10) {
-                    CapsuleButton(refreshingParams ? "正在读取…" : "从设备读取", enabled: isReady && !refreshingParams) {
-                        paramsMessage = nil
-                        refreshingParams = true
-                        central.requestConfigRefresh()
-                        Task { @MainActor in
-                            try? await Task.sleep(for: .seconds(3))
-                            if refreshingParams {
-                                syncParamsFromDevice()
-                                refreshingParams = false
-                                paramsMessage = "读取超时，已显示最近一次缓存值"
-                            }
-                        }
-                    }
-                    CapsuleButton("写入烘豆机", style: .primary, enabled: isReady) {
-                        paramsMessage = nil
-                        central.writeMachineParams(machineParams)
-                    }
-                }
-                .padding(.top, 12)
-                if let feedback = central.controlFeedback, feedback.text.hasPrefix("写入机器参数") {
-                    HStack(spacing: 6) {
-                        switch feedback.state {
-                        case .sending:
-                            ProgressView().scaleEffect(0.7).frame(width: 14, height: 14)
-                            Text("正在写入机器参数…")
-                        case .ok:
-                            Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.green)
-                            Text(feedback.text)
-                        case .failed:
-                            Image(systemName: "exclamationmark.circle.fill").foregroundStyle(Theme.red)
-                            Text(feedback.text)
-                        }
-                    }
-                    .font(Theme.text(12))
-                    .foregroundStyle(feedback.state == .failed ? Theme.red : Theme.fg2)
-                    .padding(.top, 8)
-                } else if let paramsMessage {
-                    Text(paramsMessage)
-                        .font(Theme.text(12))
-                        .foregroundStyle(Theme.fg2)
-                        .padding(.top, 8)
                 }
             }
         }

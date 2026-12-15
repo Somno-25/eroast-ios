@@ -8,7 +8,7 @@
 
 <p>
   <img src="https://img.shields.io/badge/Platform-iOS%20%C2%B7%20iPadOS%2017%2B%20%7C%20macOS%2014%2B-171717?style=flat-square&labelColor=f2f2f2" alt="Platform iOS iPadOS 17+ macOS 14+" />
-  <img src="https://img.shields.io/badge/Version-0.9.4-8C5A2B?style=flat-square&labelColor=f2f2f2" alt="Version 0.9.4" />
+  <img src="https://img.shields.io/badge/Version-0.9.5-8C5A2B?style=flat-square&labelColor=f2f2f2" alt="Version 0.9.5" />
   <img src="https://img.shields.io/badge/Protocol-BLE%20%C2%B7%20Modbus%20RTU-171717?style=flat-square&labelColor=f2f2f2" alt="BLE Modbus RTU" />
 </p>
 
