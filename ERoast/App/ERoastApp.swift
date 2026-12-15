@@ -29,28 +29,35 @@ struct ERoastApp: App {
     }
 }
 
-/// 顶层容器：仅观察 `OrientationManager`，不订阅高频蓝牙遥测，
-/// 用顶层 `ZStack` 直接承载横屏曲线编辑器，消除 UIKit 模态旋转阻塞与状态栏滞后。
+/// 顶层容器：仅观察 `OrientationManager`，不订阅高频蓝牙遥测；
+/// 外层用 `GeometryReader` 严格锁定视口宽高，彻底杜绝隐藏的竖屏 `RootView` 在横屏时反向撑高 `ZStack` 导致裁切。
 private struct AppRootContainer: View {
     @ObservedObject private var orientation = OrientationManager.shared
 
     var body: some View {
-        ZStack {
-            RootView()
-                .opacity(orientation.activeEditor == nil ? 1 : 0)
-                .allowsHitTesting(orientation.activeEditor == nil)
+        GeometryReader { geo in
+            ZStack {
+                RootView()
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .clipped()
+                    .opacity(orientation.activeEditor == nil ? 1 : 0)
+                    .allowsHitTesting(orientation.activeEditor == nil)
 
-            if let request = orientation.activeEditor {
-                CurveEditorView(
-                    session: request.session,
-                    onSaved: request.onSaved,
-                    onRequestDismiss: {
-                        orientation.closeCurveEditor()
-                    }
-                )
-                .id(request.id)
-                .zIndex(10)
+                if let request = orientation.activeEditor {
+                    CurveEditorView(
+                        session: request.session,
+                        onSaved: request.onSaved,
+                        onRequestDismiss: {
+                            orientation.closeCurveEditor()
+                        }
+                    )
+                    .id(request.id)
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .zIndex(10)
+                }
             }
+            .frame(width: geo.size.width, height: geo.size.height)
         }
+        .background(Theme.bg.ignoresSafeArea())
     }
 }

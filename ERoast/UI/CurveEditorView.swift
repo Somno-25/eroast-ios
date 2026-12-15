@@ -198,7 +198,8 @@ struct CurveEditorView: View {
 
     var body: some View {
         GeometryReader { geo in
-            let isCompactHeight = geo.size.height < 480
+            // 用短边判定紧凑态：iPhone 无论横竖恒为 true、iPad/Mac 恒为 false，彻底杜绝旋转中途拆建右侧栏产生重影
+            let isCompactHeight = min(geo.size.width, geo.size.height) < 480
             let isLandscape = geo.size.width > geo.size.height
 
             ZStack {
@@ -219,9 +220,7 @@ struct CurveEditorView: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                // 仅在极端首帧尚未完成横转时轻微隐藏，避免挤压重排抖动；横屏布局到位后立即平滑显现
                 .opacity(isLandscape ? 1 : 0)
-                .animation(.easeOut(duration: 0.14), value: isLandscape)
 
                 // 独立的横屏参考/模板浮层选择器：不依赖系统 UIMenu，彻底杜绝滚动闪回顶部
                 if showReferencePicker {
