@@ -9,7 +9,6 @@ struct RootView: View {
     @State private var showDevices = false
     @State private var showSettings = false
     @State private var showCurves = false
-    @State private var curveEditorSession: CurveEditorSession?
     @State private var importError: String?
 
     enum Tab {
@@ -54,25 +53,15 @@ struct RootView: View {
         }
         .sheet(isPresented: $showCurves) {
             CurveSheet(isPresented: $showCurves) { session in
-                showCurves = false
-                Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(220))
-                    var tx = Transaction()
-                    tx.disablesAnimations = true
-                    withTransaction(tx) {
-                        curveEditorSession = session
-                    }
-                    #if os(iOS)
-                    OrientationManager.shared.lockLandscape()
-                    #endif
-                }
+                #if os(iOS)
+                OrientationManager.shared.presentCurveEditor(session: session, onSheetDismissed: {
+                    showCurves = false
+                })
+                #endif
             }
             .presentationDragIndicator(.visible)
             .presentationCornerRadius(24)
             .presentationBackground(Theme.panel)
-        }
-        .fullScreenCover(item: $curveEditorSession) { session in
-            CurveEditorView(session: session)
         }
         .onChange(of: scenePhase) { _, phase in
             // 切到后台时先把记录存一份，免得进程被结束后数据丢失
@@ -107,7 +96,10 @@ struct RootView: View {
                 case .settings: showSettings = true
                 case .curves: showCurves = true
                 case .devices: showDevices = true
-                case .editor: curveEditorSession = .from(template: .kenyaSOE)
+                case .editor:
+                    #if os(iOS)
+                    OrientationManager.shared.presentCurveEditor(session: .from(template: .kenyaSOE))
+                    #endif
                 default: break
                 }
             }

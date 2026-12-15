@@ -131,4 +131,18 @@ final class CurveEditorEngineTests: XCTestCase {
         XCTAssertEqual(imported.markers.map(\.label), ["脱水", "一爆", "出豆"])
         XCTAssertEqual(imported.markers.map(\.second), [275, 485, 630])
     }
+
+    func testDirectTimeAndTemperatureInputParsing() {
+        XCTAssertEqual(CurveEditorEngine.parseTimeInput("8:05"), 485)
+        XCTAssertEqual(CurveEditorEngine.parseTimeInput("8：15"), 495)
+        XCTAssertEqual(CurveEditorEngine.parseTimeInput("8.30"), 510)
+        XCTAssertEqual(CurveEditorEngine.parseTimeInput("495"), 495)
+        XCTAssertNil(CurveEditorEngine.parseTimeInput("8:65"))
+        XCTAssertNil(CurveEditorEngine.parseTimeInput("abc"))
+
+        XCTAssertEqual(CurveEditorEngine.parseTemperatureInput("221.6") ?? -1, 221.6, accuracy: 0.01)
+        XCTAssertEqual(CurveEditorEngine.parseTemperatureInput("221,5℃") ?? -1, 221.5, accuracy: 0.01)
+        XCTAssertEqual(CurveEditorEngine.parseTemperatureInput("350") ?? -1, CurveEditorEngine.editorMaxTemperature, accuracy: 0.01)
+        XCTAssertNil(CurveEditorEngine.parseTemperatureInput(""))
+    }
 }

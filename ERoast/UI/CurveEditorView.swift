@@ -1,5 +1,8 @@
 import Charts
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 
 /// 打开横屏曲线编辑器的会话参数（新建模板 / 编辑已有曲线 / 从历史记录抽点微调）。
 struct CurveEditorSession: Identifiable {
@@ -70,11 +73,10 @@ struct CurveEditorSession: Identifiable {
 }
 
 /// 横屏全屏曲线编辑器（Brew Quiet 极简灰阶风格）：
-/// - 顶栏只放返回、曲线名称（带完成收起键盘）与操作按钮，绝不截断；
-/// - 左侧全幅双画布（可拖拽目标豆温主图 + 同轴 15s 预测 RoR 副图 + 批处理工具条）；
-/// - 右侧贴边微调/节点清单栏 + 底部 2×2 烘焙预测指标卡，支持一键收起进入 100% 纯画布。
+/// - 刻意不订阅高频蓝牙 `ERoastCentral` 发布者，仅在保存时读取 `ERoastCentral.shared`，
+///   彻底避免蓝牙每秒轮询触发整页重绘导致弹窗滚动闪回顶部或拖拽掉帧；
+/// - 支持时间/温度直接键入、加减按钮长按连续加速调节、横屏三标签参考/模板选择器。
 struct CurveEditorView: View {
-    @EnvironmentObject var central: ERoastCentral
     @EnvironmentObject var curves: CurveStore
     @EnvironmentObject var roasts: RoastStore
     @Environment(\.dismiss) private var dismiss
@@ -82,6 +84,8 @@ struct CurveEditorView: View {
     let session: CurveEditorSession
     /// 保存完成回调（返回已保存曲线）
     var onSaved: ((RoastCurve) -> Void)?
+    /// 由原生横屏模态呈递器注入的平滑退场回调；未注入时回退 SwiftUI dismiss
+    var onRequestDismiss: (() -> Void)? = nil
 
     @State private var name: String
     @State private var beanName: String
@@ -99,21 +103,42 @@ struct CurveEditorView: View {
     @State private var railCollapsed = false
     @State private var railTab: RailTab = .tune
 
+    @State private var showReferencePicker = false
+    @State private var referenceTab: ReferenceTab = .records
+
+    @State private var timeInputText = ""
+    @State private var tempInputText = ""
+
     @State private var confirmDiscard = false
     @State private var confirmSaveCopy = false
     @State private var toastMessage: String?
     @State private var exportURL: URL?
 
-    @FocusState private var isEditingName: Bool
+    @FocusState private var focusedField: EditorField?
 
     private enum RailTab {
         case tune
         case list
     }
 
-    init(session: CurveEditorSession, onSaved: ((RoastCurve) -> Void)? = nil) {
+    private enum ReferenceTab: String, CaseIterable {
+        case records = "历史记录"
+        case curves = "已有曲线"
+        case templates = "本机模板"
+    }
+
+    private enum EditorField: Hashable {
+        case name
+        case nodeTime
+        case nodeTemp
+    }
+
+    init(session: CurveEditorSession,
+         onSaved: ((RoastCurve) -> Void)? = nil,
+         onRequestDismiss: (() -> Void)? = nil) {
         self.session = session
         self.onSaved = onSaved
+        self.onRequestDismiss = onRequestDismiss
         let normalized = CurveEditorEngine.normalized(session.initialControlPoints)
         _name = State(initialValue: session.initialName)
         _beanName = State(initialValue: session.initialBeanName)
@@ -165,39 +190,45 @@ struct CurveEditorView: View {
         sortedPoints.first(where: { $0.id == selectedID }) ?? sortedPoints.first
     }
 
-    private var isEditingActiveFollowCurve: Bool {
+    private func isEditingActiveFollowCurve() -> Bool {
         guard let editingID = session.editingCurveID else { return false }
+        let central = ERoastCentral.shared
         return central.followState == .active && central.selectedCurve?.id == editingID
     }
 
     var body: some View {
         GeometryReader { geo in
-            let isLandscapeReady = geo.size.width > geo.size.height
             let isCompactHeight = geo.size.height < 480
+            let isLandscape = geo.size.width > geo.size.height
 
             ZStack {
                 Theme.bg.ignoresSafeArea()
 
-                if isLandscapeReady {
-                    VStack(spacing: 0) {
-                        topBar(isCompactHeight: isCompactHeight)
-                        Hairline()
-                        HStack(spacing: 0) {
-                            canvasArea(isCompactHeight: isCompactHeight)
-                            if !railCollapsed {
-                                Rectangle()
-                                    .fill(Theme.line)
-                                    .frame(width: 0.5)
-                                rightRail(isCompactHeight: isCompactHeight)
-                                    .frame(width: isCompactHeight ? 248 : 276)
-                            }
+                VStack(spacing: 0) {
+                    topBar(isCompactHeight: isCompactHeight)
+                    Hairline()
+                    HStack(spacing: 0) {
+                        canvasArea(isCompactHeight: isCompactHeight)
+                        if !railCollapsed {
+                            Rectangle()
+                                .fill(Theme.line)
+                                .frame(width: 0.5)
+                            rightRail(isCompactHeight: isCompactHeight)
+                                .frame(width: isCompactHeight ? 252 : 280)
                         }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
-                    .transition(.opacity)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                // 仅在极端首帧尚未完成横转时轻微隐藏，避免挤压重排抖动；横屏布局到位后立即平滑显现
+                .opacity(isLandscape ? 1 : 0)
+                .animation(.easeOut(duration: 0.14), value: isLandscape)
+
+                // 独立的横屏参考/模板浮层选择器：不依赖系统 UIMenu，彻底杜绝滚动闪回顶部
+                if showReferencePicker {
+                    referencePickerOverlay(canvasSize: geo.size)
                 }
             }
-            .animation(.easeOut(duration: 0.16), value: isLandscapeReady)
+            .animation(.easeOut(duration: 0.16), value: showReferencePicker)
         }
         .ignoresSafeArea(.keyboard, edges: .bottom)
         .tint(Theme.fg)
@@ -205,20 +236,25 @@ struct CurveEditorView: View {
             ToolbarItemGroup(placement: .keyboard) {
                 Spacer()
                 Button("完成") {
-                    dismissKeyboard()
+                    commitAndDismissKeyboard()
                 }
             }
         }
         .onAppear {
-            #if os(iOS)
-            OrientationManager.shared.lockLandscape()
-            #endif
+            syncNodeInputFields()
             refreshExportURL()
         }
-        .onDisappear {
-            #if os(iOS)
-            OrientationManager.shared.restorePortrait()
-            #endif
+        .onChange(of: selectedID) { _, _ in
+            syncNodeInputFields()
+        }
+        .onChange(of: focusedField) { oldField, newField in
+            if oldField == .nodeTime { commitTimeInput() }
+            if oldField == .nodeTemp { commitTempInput() }
+            if newField == .nodeTime {
+                timeInputText = selectedPoint.map { Format.clock($0.second) } ?? ""
+            } else if newField == .nodeTemp {
+                tempInputText = selectedPoint.map { Format.temp($0.temperature) } ?? ""
+            }
         }
         .confirmationDialog("放弃尚未保存的曲线修改？", isPresented: $confirmDiscard, titleVisibility: .visible) {
             Button("放弃修改", role: .destructive) { closeEditor() }
@@ -234,31 +270,39 @@ struct CurveEditorView: View {
         }
     }
 
-    private func dismissKeyboard() {
-        isEditingName = false
+    private func commitAndDismissKeyboard() {
+        if focusedField == .nodeTime { commitTimeInput() }
+        if focusedField == .nodeTemp { commitTempInput() }
+        focusedField = nil
         #if os(iOS)
         OrientationManager.shared.dismissKeyboard()
         #endif
     }
 
+    private func syncNodeInputFields() {
+        if focusedField != .nodeTime {
+            timeInputText = selectedPoint.map { Format.clock($0.second) } ?? "--"
+        }
+        if focusedField != .nodeTemp {
+            tempInputText = selectedPoint.map { "\(Format.temp($0.temperature))℃" } ?? "--"
+        }
+    }
+
     private func closeEditor() {
-        dismissKeyboard()
-        #if os(iOS)
-        OrientationManager.shared.restorePortrait()
-        #endif
-        var tx = Transaction()
-        tx.disablesAnimations = true
-        withTransaction(tx) {
+        commitAndDismissKeyboard()
+        if let onRequestDismiss {
+            onRequestDismiss()
+        } else {
             dismiss()
         }
     }
 
-    // MARK: - 顶部单行栏（克制留白，零文字截断）
+    // MARK: - 顶部单行栏
 
     private func topBar(isCompactHeight: Bool) -> some View {
         HStack(spacing: 10) {
             Button {
-                dismissKeyboard()
+                commitAndDismissKeyboard()
                 if hasChanges {
                     confirmDiscard = true
                 } else {
@@ -284,15 +328,15 @@ struct CurveEditorView: View {
                 TextField("曲线名称", text: $name)
                     .font(Theme.text(14, .semibold))
                     .foregroundStyle(Theme.fg)
-                    .focused($isEditingName)
+                    .focused($focusedField, equals: .name)
                     .submitLabel(.done)
-                    .onSubmit { dismissKeyboard() }
+                    .onSubmit { commitAndDismissKeyboard() }
                     .onChange(of: name) { _, _ in hasChanges = true }
                     .frame(minWidth: 120, maxWidth: 260)
 
-                if isEditingName {
+                if focusedField != nil {
                     Button("完成") {
-                        dismissKeyboard()
+                        commitAndDismissKeyboard()
                     }
                     .font(Theme.text(11, .semibold))
                     .foregroundStyle(Theme.bg)
@@ -317,7 +361,7 @@ struct CurveEditorView: View {
             }
 
             Button {
-                dismissKeyboard()
+                commitAndDismissKeyboard()
                 undo()
             } label: {
                 Image(systemName: "arrow.uturn.backward")
@@ -330,7 +374,7 @@ struct CurveEditorView: View {
             .disabled(undoStack.isEmpty)
 
             Button {
-                dismissKeyboard()
+                commitAndDismissKeyboard()
                 withAnimation(.easeInOut(duration: 0.18)) {
                     railCollapsed.toggle()
                 }
@@ -357,8 +401,8 @@ struct CurveEditorView: View {
             }
 
             Button {
-                dismissKeyboard()
-                if isEditingActiveFollowCurve {
+                commitAndDismissKeyboard()
+                if isEditingActiveFollowCurve() {
                     confirmSaveCopy = true
                 } else {
                     commitSave(asCopy: false)
@@ -386,7 +430,6 @@ struct CurveEditorView: View {
         let ror = predictedRoR
         let m = metrics
         return VStack(spacing: isCompactHeight ? 6 : 8) {
-            // 画布顶状态行
             HStack(spacing: 8) {
                 HStack(spacing: 5) {
                     Capsule().fill(Theme.accent).frame(width: 12, height: 2.5)
@@ -398,7 +441,7 @@ struct CurveEditorView: View {
 
                 if ghostTemperatures != nil {
                     Button {
-                        dismissKeyboard()
+                        commitAndDismissKeyboard()
                         showGhost.toggle()
                     } label: {
                         HStack(spacing: 4) {
@@ -419,7 +462,7 @@ struct CurveEditorView: View {
                 }
 
                 Button {
-                    dismissKeyboard()
+                    commitAndDismissKeyboard()
                     interpolation = (interpolation == .monotoneCubic) ? .linear : .monotoneCubic
                     hasChanges = true
                     refreshExportURL()
@@ -444,7 +487,6 @@ struct CurveEditorView: View {
             }
             .padding(.horizontal, 4)
 
-            // 温度交互主图
             temperatureChart(temps: temps, metrics: m)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding(.horizontal, 8)
@@ -455,7 +497,6 @@ struct CurveEditorView: View {
                         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Theme.line, lineWidth: 0.5))
                 )
 
-            // 同步 15s 预测 RoR 副图
             rorChart(ror: ror, metrics: m, isCompactHeight: isCompactHeight)
                 .padding(.horizontal, 8)
                 .padding(.vertical, isCompactHeight ? 5 : 7)
@@ -465,7 +506,6 @@ struct CurveEditorView: View {
                         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Theme.line, lineWidth: 0.5))
                 )
 
-            // 底部单行批处理工具条
             batchBar(sampleCount: temps.count)
         }
         .padding(.horizontal, 10)
@@ -571,7 +611,6 @@ struct CurveEditorView: View {
                                 let isSel = pt.id == selectedID
 
                                 if let label = pt.markerLabel {
-                                    // 靠右端节点（如出豆）向左下方避让，避免压住曲线或贴顶边
                                     let nearTop = cy - plotRect.minY < 32
                                     let lx = min(plotRect.maxX - 28, max(plotRect.minX + 26, cx - 18))
                                     let ly = nearTop ? min(plotRect.maxY - 14, cy + 24) : max(plotRect.minY + 12, cy - 24)
@@ -613,7 +652,7 @@ struct CurveEditorView: View {
                             .gesture(
                                 DragGesture(minimumDistance: 0)
                                     .onChanged { value in
-                                        if isEditingName { dismissKeyboard() }
+                                        if focusedField != nil { commitAndDismissKeyboard() }
                                         handleDrag(location: value.location, plotRect: plotRect, proxy: proxy)
                                     }
                                     .onEnded { _ in
@@ -626,7 +665,7 @@ struct CurveEditorView: View {
                             .simultaneousGesture(
                                 SpatialTapGesture(count: 2)
                                     .onEnded { value in
-                                        if isEditingName { dismissKeyboard() }
+                                        if focusedField != nil { commitAndDismissKeyboard() }
                                         handleDoubleTap(location: value.location, plotRect: plotRect, proxy: proxy)
                                     }
                             )
@@ -675,6 +714,7 @@ struct CurveEditorView: View {
             points[idx].second = snappedSec
             points[idx].temperature = snappedTemp
             hasChanges = true
+            syncNodeInputFields()
         }
     }
 
@@ -688,11 +728,12 @@ struct CurveEditorView: View {
         points.append(created)
         selectedID = created.id
         hasChanges = true
+        syncNodeInputFields()
         refreshExportURL()
         showToast("已添加节点 \(Format.clock(sec)) · \(Format.temp(temp))℃")
     }
 
-    // MARK: - 同步 15s 预测 RoR 副图（拉开标题与纵轴顶部刻度间距，杜绝重叠）
+    // MARK: - 同步 15s 预测 RoR 副图
 
     private func rorChart(ror: [(second: Int, ror: Double)],
                           metrics: CurveEditorEngine.Metrics,
@@ -765,7 +806,7 @@ struct CurveEditorView: View {
         }
     }
 
-    // MARK: - 底部批处理工具条
+    // MARK: - 底部批处理工具条 + 稳定的横屏参考/模板浮层选择器
 
     private func batchBar(sampleCount: Int) -> some View {
         HStack(spacing: 6) {
@@ -776,7 +817,27 @@ struct CurveEditorView: View {
                     toolPill("发展 +15s") { applyTransform { CurveEditorEngine.stretchDevelopment($0, deltaSeconds: 15) } }
                     toolPill("平滑") { applyTransform { CurveEditorEngine.smooth($0) } }
                     toolPill("+ 加点") { insertMidpointNode() }
-                    referencePickerMenu
+                    Button {
+                        commitAndDismissKeyboard()
+                        if roasts.roasts.isEmpty && !curves.curves.isEmpty {
+                            referenceTab = .curves
+                        } else if roasts.roasts.isEmpty {
+                            referenceTab = .templates
+                        }
+                        showReferencePicker = true
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text("参考/模板")
+                            Image(systemName: "chevron.up")
+                                .font(.system(size: 9, weight: .semibold))
+                        }
+                        .font(Theme.text(11, .medium))
+                        .foregroundStyle(Theme.fg)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Capsule().fill(Theme.fill))
+                    }
+                    .buttonStyle(PressFeedback())
                 }
             }
 
@@ -796,7 +857,7 @@ struct CurveEditorView: View {
 
     private func toolPill(_ title: String, action: @escaping () -> Void) -> some View {
         Button {
-            dismissKeyboard()
+            commitAndDismissKeyboard()
             action()
         } label: {
             Text(title)
@@ -809,63 +870,183 @@ struct CurveEditorView: View {
         .buttonStyle(PressFeedback())
     }
 
-    private var referencePickerMenu: some View {
-        Menu {
-            if ghostTemperatures != nil {
-                Button(showGhost ? "隐藏参考线" : "显示参考线") {
-                    showGhost.toggle()
+    /// 独立浮层选择器：按「历史记录 / 已有曲线 / 本机模板」分三栏，自带原生 ScrollView，
+    /// 不受蓝牙遥测刷新影响，绝不会在滚动到底部时闪回顶部。
+    private func referencePickerOverlay(canvasSize: CGSize) -> some View {
+        let cardWidth = min(canvasSize.width - 48, 480)
+        let cardHeight = min(canvasSize.height - 32, 320)
+
+        return ZStack {
+            Color.black.opacity(0.42)
+                .ignoresSafeArea()
+                .onTapGesture { showReferencePicker = false }
+
+            VStack(spacing: 0) {
+                HStack(spacing: 10) {
+                    Text("参考线与本机模板")
+                        .font(Theme.text(14, .semibold))
+                        .foregroundStyle(Theme.fg)
+                    Spacer()
+                    if ghostTemperatures != nil {
+                        Button(showGhost ? "隐藏当前参考线" : "显示参考线") {
+                            showGhost.toggle()
+                            showReferencePicker = false
+                        }
+                        .font(Theme.text(11, .medium))
+                        .foregroundStyle(Theme.fg2)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(Theme.fill))
+                        .buttonStyle(.plain)
+                    }
+                    Button {
+                        showReferencePicker = false
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Theme.fg2)
+                            .frame(width: 26, height: 26)
+                            .background(Circle().fill(Theme.fill))
+                    }
+                    .buttonStyle(.plain)
                 }
-            }
-            if !roasts.roasts.isEmpty {
-                Section("叠加历史记录作为参考") {
-                    ForEach(roasts.roasts.prefix(8)) { rec in
-                        Button(rec.beanName.isEmpty ? Format.dateTime(rec.startedAt) : rec.beanName) {
-                            let c = RoastCurve.from(record: rec)
-                            ghostTemperatures = c.temperatures
-                            ghostName = rec.beanName.isEmpty ? "历史记录" : rec.beanName
-                            showGhost = true
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+
+                HStack(spacing: 4) {
+                    ForEach(ReferenceTab.allCases, id: \.self) { tab in
+                        let active = referenceTab == tab
+                        Button {
+                            referenceTab = tab
+                        } label: {
+                            Text(tab.rawValue)
+                                .font(Theme.text(12, active ? .semibold : .medium))
+                                .foregroundStyle(active ? Theme.bg : Theme.fg2)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 6)
+                                .background(Capsule().fill(active ? Theme.fg : Color.clear))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(3)
+                .background(Capsule().fill(Theme.fill))
+                .padding(.horizontal, 16)
+                .padding(.bottom, 10)
+
+                Hairline()
+
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        switch referenceTab {
+                        case .records:
+                            if roasts.roasts.isEmpty {
+                                emptyPickerHint("还没有历史烘豆记录")
+                            } else {
+                                ForEach(roasts.roasts) { rec in
+                                    pickerRow(
+                                        title: rec.beanName.isEmpty ? "未命名锅次" : rec.beanName,
+                                        subtitle: "\(Format.dateTime(rec.startedAt)) · \(Format.clock(rec.durationSeconds)) · 出豆 \(Format.temp(rec.dropTemperature))℃",
+                                        actionLabel: "设为参考"
+                                    ) {
+                                        let c = RoastCurve.from(record: rec)
+                                        ghostTemperatures = c.temperatures
+                                        ghostName = rec.beanName.isEmpty ? "历史记录" : rec.beanName
+                                        showGhost = true
+                                        showReferencePicker = false
+                                        showToast("已叠加参考：\(ghostName ?? "")")
+                                    }
+                                    Hairline().padding(.leading, 16)
+                                }
+                            }
+                        case .curves:
+                            if curves.curves.isEmpty {
+                                emptyPickerHint("曲线库为空")
+                            } else {
+                                ForEach(curves.curves) { curve in
+                                    pickerRow(
+                                        title: curve.name,
+                                        subtitle: "\(Format.clock(curve.durationSeconds)) · \(curve.temperatures.count) 秒",
+                                        actionLabel: "设为参考"
+                                    ) {
+                                        ghostTemperatures = curve.temperatures
+                                        ghostName = curve.name
+                                        showGhost = true
+                                        showReferencePicker = false
+                                        showToast("已叠加参考：\(curve.name)")
+                                    }
+                                    Hairline().padding(.leading, 16)
+                                }
+                            }
+                        case .templates:
+                            ForEach(CurveEditorEngine.Template.allCases) { tpl in
+                                pickerRow(
+                                    title: tpl.title,
+                                    subtitle: tpl.subtitle,
+                                    actionLabel: "载入模板"
+                                ) {
+                                    pushUndo()
+                                    points = tpl.controlPoints
+                                    selectedID = points.first(where: { $0.markerLabel == "一爆" })?.id ?? points.last?.id
+                                    hasChanges = true
+                                    syncNodeInputFields()
+                                    refreshExportURL()
+                                    showReferencePicker = false
+                                    showToast("已载入模板：\(tpl.title)")
+                                }
+                                Hairline().padding(.leading, 16)
+                            }
                         }
                     }
                 }
             }
-            if !curves.curves.isEmpty {
-                Section("叠加已有曲线作为参考") {
-                    ForEach(curves.curves.prefix(8)) { curve in
-                        Button(curve.name) {
-                            ghostTemperatures = curve.temperatures
-                            ghostName = curve.name
-                            showGhost = true
-                        }
-                    }
-                }
-            }
-            Section("重置为本机标定模板") {
-                ForEach(CurveEditorEngine.Template.allCases) { tpl in
-                    Button(tpl.title) {
-                        pushUndo()
-                        points = tpl.controlPoints
-                        selectedID = points.first(where: { $0.markerLabel == "一爆" })?.id ?? points.last?.id
-                        hasChanges = true
-                        refreshExportURL()
-                        showToast("已载入模板：\(tpl.title)")
-                    }
-                }
-            }
-        } label: {
-            HStack(spacing: 3) {
-                Text("参考/模板")
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 9, weight: .semibold))
-            }
-            .font(Theme.text(11, .medium))
-            .foregroundStyle(Theme.fg)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(Capsule().fill(Theme.fill))
+            .frame(width: cardWidth, height: cardHeight)
+            .background(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(Theme.panel)
+                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Theme.line2, lineWidth: 0.5))
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
     }
 
-    // MARK: - 右侧贴边微调、节点清单与底部 2×2 预测指标卡
+    private func emptyPickerHint(_ text: String) -> some View {
+        Text(text)
+            .font(Theme.text(12))
+            .foregroundStyle(Theme.fg3)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 36)
+    }
+
+    private func pickerRow(title: String, subtitle: String, actionLabel: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(Theme.text(13, .medium))
+                        .foregroundStyle(Theme.fg)
+                        .lineLimit(1)
+                    Text(subtitle)
+                        .font(Theme.number(11))
+                        .foregroundStyle(Theme.fg3)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                Text(actionLabel)
+                    .font(Theme.text(11, .medium))
+                    .foregroundStyle(Theme.fg)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(Capsule().fill(Theme.fill))
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 9)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - 右侧贴边微调（支持直接输入 + 长按连续调节）、节点清单与底部 2×2 预测指标卡
 
     private func rightRail(isCompactHeight: Bool) -> some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -902,14 +1083,14 @@ struct CurveEditorView: View {
         .background(Theme.panel)
         .contentShape(Rectangle())
         .onTapGesture {
-            if isEditingName { dismissKeyboard() }
+            if focusedField != nil { commitAndDismissKeyboard() }
         }
     }
 
     private func railTabButton(_ title: String, target: RailTab) -> some View {
         let active = railTab == target
         return Button {
-            dismissKeyboard()
+            commitAndDismissKeyboard()
             railTab = target
         } label: {
             Text(title)
@@ -936,7 +1117,7 @@ struct CurveEditorView: View {
                     .foregroundStyle(Theme.fg)
                 Spacer()
                 Button("删除") {
-                    dismissKeyboard()
+                    commitAndDismissKeyboard()
                     deleteSelected()
                 }
                 .font(Theme.text(11, .medium))
@@ -945,27 +1126,86 @@ struct CurveEditorView: View {
                 .buttonStyle(.plain)
             }
 
-            // 时间与温度步进统一右对齐列宽（- / 固定宽数值 / + 严格上下对齐）
             VStack(spacing: 6) {
-                stepperRow(
-                    title: "时间",
-                    valueText: sel.map { Format.clock($0.second) } ?? "--",
-                    canMinus: !isStart,
-                    canPlus: !isStart,
-                    onMinus: { adjustSelected(deltaSec: -5, deltaTemp: 0) },
-                    onPlus: { adjustSelected(deltaSec: 5, deltaTemp: 0) }
-                )
-                stepperRow(
-                    title: "温度",
-                    valueText: sel.map { "\(Format.temp($0.temperature))℃" } ?? "--",
-                    canMinus: sel != nil,
-                    canPlus: sel != nil,
-                    onMinus: { adjustSelected(deltaSec: 0, deltaTemp: -0.5) },
-                    onPlus: { adjustSelected(deltaSec: 0, deltaTemp: 0.5) }
-                )
+                // 时间：支持直接输入 m:ss 或纯秒数 + 长按加减连续步进
+                HStack(spacing: 8) {
+                    Text("时间")
+                        .font(Theme.text(11))
+                        .foregroundStyle(Theme.fg3)
+                    Spacer(minLength: 4)
+                    RepeatableStepButton(symbol: "minus", enabled: !isStart) { isFirst in
+                        if focusedField != nil { commitAndDismissKeyboard() }
+                        adjustSelected(deltaSec: -5, deltaTemp: 0, recordUndo: isFirst)
+                    } onRelease: {
+                        refreshExportURL()
+                    }
+                    TextField("分:秒", text: $timeInputText)
+                        .focused($focusedField, equals: .nodeTime)
+                        .disabled(isStart || sel == nil)
+                        #if os(iOS)
+                        .keyboardType(.numbersAndPunctuation)
+                        #endif
+                        .submitLabel(.done)
+                        .onSubmit { commitAndDismissKeyboard() }
+                        .multilineTextAlignment(.center)
+                        .font(Theme.number(12, .semibold))
+                        .foregroundStyle(isStart ? Theme.fg3 : Theme.fg)
+                        .frame(width: 64, height: 24)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(focusedField == .nodeTime ? Theme.panel : Color.clear)
+                        )
+                    RepeatableStepButton(symbol: "plus", enabled: !isStart) { isFirst in
+                        if focusedField != nil { commitAndDismissKeyboard() }
+                        adjustSelected(deltaSec: 5, deltaTemp: 0, recordUndo: isFirst)
+                    } onRelease: {
+                        refreshExportURL()
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.fill))
+
+                // 温度：支持直接输入小数温度 + 长按加减连续步进
+                HStack(spacing: 8) {
+                    Text("温度")
+                        .font(Theme.text(11))
+                        .foregroundStyle(Theme.fg3)
+                    Spacer(minLength: 4)
+                    RepeatableStepButton(symbol: "minus", enabled: sel != nil) { isFirst in
+                        if focusedField != nil { commitAndDismissKeyboard() }
+                        adjustSelected(deltaSec: 0, deltaTemp: -0.5, recordUndo: isFirst)
+                    } onRelease: {
+                        refreshExportURL()
+                    }
+                    TextField("℃", text: $tempInputText)
+                        .focused($focusedField, equals: .nodeTemp)
+                        .disabled(sel == nil)
+                        #if os(iOS)
+                        .keyboardType(.decimalPad)
+                        #endif
+                        .submitLabel(.done)
+                        .onSubmit { commitAndDismissKeyboard() }
+                        .multilineTextAlignment(.center)
+                        .font(Theme.number(12, .semibold))
+                        .foregroundStyle(Theme.fg)
+                        .frame(width: 64, height: 24)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(focusedField == .nodeTemp ? Theme.panel : Color.clear)
+                        )
+                    RepeatableStepButton(symbol: "plus", enabled: sel != nil) { isFirst in
+                        if focusedField != nil { commitAndDismissKeyboard() }
+                        adjustSelected(deltaSec: 0, deltaTemp: 0.5, recordUndo: isFirst)
+                    } onRelease: {
+                        refreshExportURL()
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.fill))
             }
 
-            // 6 个事件标签按 3×2 等宽网格整齐排列
             LazyVGrid(columns: columns, spacing: 6) {
                 markerChip(nil, title: "无标记", selected: sel?.markerLabel == nil)
                 ForEach(CurveEditorEngine.markerLabels, id: \.self) { label in
@@ -975,48 +1215,9 @@ struct CurveEditorView: View {
         }
     }
 
-    private func stepperRow(title: String,
-                            valueText: String,
-                            canMinus: Bool,
-                            canPlus: Bool,
-                            onMinus: @escaping () -> Void,
-                            onPlus: @escaping () -> Void) -> some View {
-        HStack(spacing: 8) {
-            Text(title)
-                .font(Theme.text(11))
-                .foregroundStyle(Theme.fg3)
-            Spacer(minLength: 4)
-            miniStep("minus", enabled: canMinus, action: onMinus)
-            Text(valueText)
-                .font(Theme.number(12, .semibold))
-                .foregroundStyle(Theme.fg)
-                .frame(width: 60, alignment: .center)
-            miniStep("plus", enabled: canPlus, action: onPlus)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.fill))
-    }
-
-    private func miniStep(_ symbol: String, enabled: Bool, action: @escaping () -> Void) -> some View {
-        Button {
-            dismissKeyboard()
-            action()
-        } label: {
-            Image(systemName: symbol)
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(Theme.fg)
-                .frame(width: 24, height: 24)
-                .background(Circle().fill(Theme.panel))
-        }
-        .buttonStyle(PressFeedback())
-        .disabled(!enabled)
-        .opacity(enabled ? 1 : 0.35)
-    }
-
     private func markerChip(_ label: String?, title: String, selected: Bool) -> some View {
         Button {
-            dismissKeyboard()
+            commitAndDismissKeyboard()
             setMarker(label)
         } label: {
             Text(title)
@@ -1029,7 +1230,6 @@ struct CurveEditorView: View {
         .buttonStyle(.plain)
     }
 
-    /// 2×2 烘焙预测指标格：替代原先在顶栏被挤压的指标胶囊，同时平衡右侧栏下半区留白
     private var metricsGridCard: some View {
         let m = metrics
         let fcText: String = {
@@ -1089,7 +1289,7 @@ struct CurveEditorView: View {
                     ForEach(sorted) { pt in
                         let isSel = pt.id == selectedID
                         Button {
-                            dismissKeyboard()
+                            commitAndDismissKeyboard()
                             selectedID = pt.id
                         } label: {
                             HStack(spacing: 6) {
@@ -1125,6 +1325,41 @@ struct CurveEditorView: View {
         .frame(maxHeight: .infinity)
     }
 
+    // MARK: - 直接输入提交
+
+    private func commitTimeInput() {
+        defer { syncNodeInputFields() }
+        let sorted = sortedPoints
+        guard let activeID = selectedID,
+              let sortedIdx = sorted.firstIndex(where: { $0.id == activeID }),
+              sortedIdx > 0,
+              let rawIdx = points.firstIndex(where: { $0.id == activeID }),
+              let parsed = CurveEditorEngine.parseTimeInput(timeInputText) else { return }
+
+        let minSec = sorted[sortedIdx - 1].second + CurveEditorEngine.minNodeGapSeconds
+        let maxSec = sortedIdx < sorted.count - 1
+            ? sorted[sortedIdx + 1].second - CurveEditorEngine.minNodeGapSeconds
+            : CurveEditorEngine.maxDurationSeconds
+        let clamped = min(maxSec, max(minSec, parsed))
+        guard clamped != points[rawIdx].second else { return }
+        pushUndo()
+        points[rawIdx].second = clamped
+        hasChanges = true
+        refreshExportURL()
+    }
+
+    private func commitTempInput() {
+        defer { syncNodeInputFields() }
+        guard let activeID = selectedID,
+              let rawIdx = points.firstIndex(where: { $0.id == activeID }),
+              let parsed = CurveEditorEngine.parseTemperatureInput(tempInputText) else { return }
+        guard abs(parsed - points[rawIdx].temperature) >= 0.05 else { return }
+        pushUndo()
+        points[rawIdx].temperature = parsed
+        hasChanges = true
+        refreshExportURL()
+    }
+
     // MARK: - 编辑动作
 
     private func pushUndo() {
@@ -1139,6 +1374,7 @@ struct CurveEditorView: View {
             selectedID = sortedPoints.last?.id
         }
         hasChanges = true
+        syncNodeInputFields()
         refreshExportURL()
     }
 
@@ -1146,27 +1382,34 @@ struct CurveEditorView: View {
         pushUndo()
         points = transform(points)
         hasChanges = true
+        syncNodeInputFields()
         refreshExportURL()
     }
 
-    private func adjustSelected(deltaSec: Int, deltaTemp: Double) {
+    private func adjustSelected(deltaSec: Int, deltaTemp: Double, recordUndo: Bool = true) {
         let sorted = sortedPoints
         guard let activeID = selectedID,
               let sortedIdx = sorted.firstIndex(where: { $0.id == activeID }),
               let rawIdx = points.firstIndex(where: { $0.id == activeID }) else { return }
-        pushUndo()
+
+        var nextSec = points[rawIdx].second
+        var nextTemp = points[rawIdx].temperature
         if deltaSec != 0, sortedIdx > 0 {
             let minSec = sorted[sortedIdx - 1].second + CurveEditorEngine.minNodeGapSeconds
             let maxSec = sortedIdx < sorted.count - 1
                 ? sorted[sortedIdx + 1].second - CurveEditorEngine.minNodeGapSeconds
                 : CurveEditorEngine.maxDurationSeconds
-            points[rawIdx].second = min(maxSec, max(minSec, points[rawIdx].second + deltaSec))
+            nextSec = min(maxSec, max(minSec, nextSec + deltaSec))
         }
         if deltaTemp != 0 {
-            points[rawIdx].temperature = CurveEditorEngine.clampEditorTemp(((points[rawIdx].temperature + deltaTemp) * 10).rounded() / 10)
+            nextTemp = CurveEditorEngine.clampEditorTemp(((nextTemp + deltaTemp) * 10).rounded() / 10)
         }
+        guard nextSec != points[rawIdx].second || abs(nextTemp - points[rawIdx].temperature) >= 0.05 else { return }
+        if recordUndo { pushUndo() }
+        points[rawIdx].second = nextSec
+        points[rawIdx].temperature = nextTemp
         hasChanges = true
-        refreshExportURL()
+        syncNodeInputFields()
     }
 
     private func setMarker(_ label: String?) {
@@ -1190,6 +1433,7 @@ struct CurveEditorView: View {
         points.removeAll { $0.id == sel.id }
         selectedID = sortedPoints.last?.id
         hasChanges = true
+        syncNodeInputFields()
         refreshExportURL()
     }
 
@@ -1224,6 +1468,7 @@ struct CurveEditorView: View {
         points.append(created)
         selectedID = created.id
         hasChanges = true
+        syncNodeInputFields()
         refreshExportURL()
         showToast("已插入节点 \(Format.clock(midSec))")
     }
@@ -1244,6 +1489,7 @@ struct CurveEditorView: View {
     private func commitSave(asCopy: Bool) {
         let built = buildCurrentCurve(asCopy: asCopy)
         curves.upsert(built)
+        let central = ERoastCentral.shared
         if !asCopy, central.followState != .active {
             central.selectedCurve = built
         }
@@ -1264,7 +1510,7 @@ struct CurveEditorView: View {
         }
     }
 
-    // MARK: - 绘图抽稀（保持拖动 60-120fps 顺滑）
+    // MARK: - 绘图抽稀
 
     private struct ChartPoint {
         let second: Int
@@ -1295,5 +1541,95 @@ struct CurveEditorView: View {
             out.append(last)
         }
         return out
+    }
+}
+
+/// 支持「单点步进 + 长按渐进加速连续步进」的圆形微调按钮：
+/// - 按下即触发一次步进（传入 `isFirst: true` 供外部记入单次撤销快照）；
+/// - 持续按住 320 ms 后每 110 ms 步进一次，6 次后加速到每 55 ms 一次；
+/// - 松手、滑出按钮范围、触底禁用或视图销毁时立即取消任务。
+private struct RepeatableStepButton: View {
+    let symbol: String
+    let enabled: Bool
+    let onStep: (_ isFirst: Bool) -> Void
+    var onRelease: () -> Void = {}
+
+    @State private var isPressed = false
+    @State private var repeatTask: Task<Void, Never>?
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(Theme.fg)
+            .frame(width: 26, height: 26)
+            .background(Circle().fill(isPressed ? Theme.line2 : Theme.panel))
+            .scaleEffect(isPressed ? 0.90 : 1.0)
+            .animation(.easeOut(duration: 0.1), value: isPressed)
+            .contentShape(Circle())
+            .opacity(enabled ? 1 : 0.35)
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        guard enabled else {
+                            stopHolding()
+                            return
+                        }
+                        // 手指拖出按钮中心 36pt 以外自动停止连发
+                        let dist = hypot(value.location.x - 13, value.location.y - 13)
+                        if dist > 36 {
+                            stopHolding()
+                            return
+                        }
+                        if !isPressed {
+                            startHolding()
+                        }
+                    }
+                    .onEnded { _ in
+                        stopHolding()
+                    }
+            )
+            .onChange(of: enabled) { _, newValue in
+                if !newValue { stopHolding() }
+            }
+            .onDisappear {
+                stopHolding()
+            }
+    }
+
+    private func startHolding() {
+        isPressed = true
+        triggerHaptic(initial: true)
+        onStep(true)
+        repeatTask?.cancel()
+        repeatTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(320))
+            guard !Task.isCancelled else { return }
+            var ticks = 0
+            while !Task.isCancelled && enabled {
+                ticks += 1
+                triggerHaptic(initial: false)
+                onStep(false)
+                let intervalMs = ticks >= 6 ? 55 : 110
+                try? await Task.sleep(for: .milliseconds(intervalMs))
+            }
+        }
+    }
+
+    private func stopHolding() {
+        guard isPressed || repeatTask != nil else { return }
+        repeatTask?.cancel()
+        repeatTask = nil
+        isPressed = false
+        onRelease()
+    }
+
+    private func triggerHaptic(initial: Bool) {
+        #if os(iOS)
+        if initial {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        } else {
+            UISelectionFeedbackGenerator().selectionChanged()
+        }
+        #endif
     }
 }

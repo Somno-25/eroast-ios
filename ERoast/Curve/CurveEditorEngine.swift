@@ -478,6 +478,38 @@ enum CurveEditorEngine {
         min(editorMaxTemperature, max(editorMinTemperature, value))
     }
 
+    /// 解析用户直接输入的时间文本：支持 `m:ss`、`m：ss`、`m.ss`、`m ss` 或纯秒数（如 `495`）。
+    static func parseTimeInput(_ raw: String) -> Int? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let normalized = trimmed
+            .replacingOccurrences(of: "：", with: ":")
+            .replacingOccurrences(of: ".", with: ":")
+            .replacingOccurrences(of: " ", with: ":")
+        if normalized.contains(":") {
+            let parts = normalized.split(separator: ":", omittingEmptySubsequences: true)
+            guard parts.count == 2,
+                  let minutes = Int(parts[0]),
+                  let seconds = Int(parts[1]),
+                  minutes >= 0, seconds >= 0, seconds < 60 else { return nil }
+            return minutes * 60 + seconds
+        }
+        guard let totalSeconds = Int(normalized), totalSeconds >= 0 else { return nil }
+        return totalSeconds
+    }
+
+    /// 解析用户直接输入的温度文本（兼容逗号小数点）。
+    static func parseTemperatureInput(_ raw: String) -> Double? {
+        let cleaned = raw
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "℃", with: "")
+            .replacingOccurrences(of: "°C", with: "")
+            .replacingOccurrences(of: ",", with: ".")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty, let value = Double(cleaned), value.isFinite else { return nil }
+        return ((clampEditorTemp(value)) * 10).rounded() / 10
+    }
+
     private static func roundTenth(_ value: Double) -> Double {
         (value * 10).rounded() / 10
     }
