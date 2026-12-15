@@ -509,7 +509,14 @@ struct RoastDetailView: View {
             SectionTitle(title: "目标曲线")
             HStack(spacing: 10) {
                 CapsuleButton("抽点编辑成曲线", style: .primary, enabled: record.samples.count >= 2) {
-                    editorSession = .from(record: record)
+                    #if os(iOS)
+                    OrientationManager.shared.lockLandscape()
+                    #endif
+                    var tx = Transaction()
+                    tx.disablesAnimations = true
+                    withTransaction(tx) {
+                        editorSession = .from(record: record)
+                    }
                 }
                 CapsuleButton("直接生成曲线", style: .secondary, enabled: record.samples.count >= 2) {
                     let created = curves.add(from: record)

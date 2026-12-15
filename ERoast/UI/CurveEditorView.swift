@@ -70,9 +70,9 @@ struct CurveEditorSession: Identifiable {
 }
 
 /// 横屏全屏曲线编辑器（Brew Quiet 极简灰阶风格）：
-/// - 单行紧凑顶栏（内联总时长 / 一爆 / DTR / 一爆后温升 + 失速风险提醒 + 导出/保存）；
+/// - 顶栏只放返回、曲线名称（带完成收起键盘）与操作按钮，绝不截断；
 /// - 左侧全幅双画布（可拖拽目标豆温主图 + 同轴 15s 预测 RoR 副图 + 批处理工具条）；
-/// - 右侧贴边微调与节点清单栏（支持一键收起进入 100% 纯画布）。
+/// - 右侧贴边微调/节点清单栏 + 底部 2×2 烘焙预测指标卡，支持一键收起进入 100% 纯画布。
 struct CurveEditorView: View {
     @EnvironmentObject var central: ERoastCentral
     @EnvironmentObject var curves: CurveStore
@@ -103,6 +103,8 @@ struct CurveEditorView: View {
     @State private var confirmSaveCopy = false
     @State private var toastMessage: String?
     @State private var exportURL: URL?
+
+    @FocusState private var isEditingName: Bool
 
     private enum RailTab {
         case tune
@@ -170,25 +172,43 @@ struct CurveEditorView: View {
 
     var body: some View {
         GeometryReader { geo in
+            let isLandscapeReady = geo.size.width > geo.size.height
             let isCompactHeight = geo.size.height < 480
-            VStack(spacing: 0) {
-                topBar(isCompactHeight: isCompactHeight)
-                Hairline()
-                HStack(spacing: 0) {
-                    canvasArea(isCompactHeight: isCompactHeight)
-                    if !railCollapsed {
-                        Rectangle()
-                            .fill(Theme.line)
-                            .frame(width: 0.5)
-                        rightRail(isCompactHeight: isCompactHeight)
-                            .frame(width: isCompactHeight ? 222 : 268)
+
+            ZStack {
+                Theme.bg.ignoresSafeArea()
+
+                if isLandscapeReady {
+                    VStack(spacing: 0) {
+                        topBar(isCompactHeight: isCompactHeight)
+                        Hairline()
+                        HStack(spacing: 0) {
+                            canvasArea(isCompactHeight: isCompactHeight)
+                            if !railCollapsed {
+                                Rectangle()
+                                    .fill(Theme.line)
+                                    .frame(width: 0.5)
+                                rightRail(isCompactHeight: isCompactHeight)
+                                    .frame(width: isCompactHeight ? 248 : 276)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
+                    .transition(.opacity)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .background(Theme.bg.ignoresSafeArea())
+            .animation(.easeOut(duration: 0.16), value: isLandscapeReady)
         }
+        .ignoresSafeArea(.keyboard, edges: .bottom)
         .tint(Theme.fg)
+        .toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("完成") {
+                    dismissKeyboard()
+                }
+            }
+        }
         .onAppear {
             #if os(iOS)
             OrientationManager.shared.lockLandscape()
@@ -201,7 +221,7 @@ struct CurveEditorView: View {
             #endif
         }
         .confirmationDialog("放弃尚未保存的曲线修改？", isPresented: $confirmDiscard, titleVisibility: .visible) {
-            Button("放弃修改", role: .destructive) { dismiss() }
+            Button("放弃修改", role: .destructive) { closeEditor() }
             Button("继续编辑", role: .cancel) {}
         }
         .confirmationDialog(
@@ -214,15 +234,35 @@ struct CurveEditorView: View {
         }
     }
 
-    // MARK: - 顶部单行栏（内联实时指标）
+    private func dismissKeyboard() {
+        isEditingName = false
+        #if os(iOS)
+        OrientationManager.shared.dismissKeyboard()
+        #endif
+    }
+
+    private func closeEditor() {
+        dismissKeyboard()
+        #if os(iOS)
+        OrientationManager.shared.restorePortrait()
+        #endif
+        var tx = Transaction()
+        tx.disablesAnimations = true
+        withTransaction(tx) {
+            dismiss()
+        }
+    }
+
+    // MARK: - 顶部单行栏（克制留白，零文字截断）
 
     private func topBar(isCompactHeight: Bool) -> some View {
         HStack(spacing: 10) {
             Button {
+                dismissKeyboard()
                 if hasChanges {
                     confirmDiscard = true
                 } else {
-                    dismiss()
+                    closeEditor()
                 }
             } label: {
                 HStack(spacing: 4) {
@@ -234,33 +274,50 @@ struct CurveEditorView: View {
                 .foregroundStyle(Theme.fg2)
             }
             .buttonStyle(.plain)
+            .fixedSize()
 
             Rectangle()
                 .fill(Theme.line2)
                 .frame(width: 0.5, height: 16)
 
-            TextField("曲线名称", text: $name)
-                .font(Theme.text(14, .semibold))
-                .foregroundStyle(Theme.fg)
-                .frame(minWidth: 110, maxWidth: 190)
-                .onChange(of: name) { _, _ in hasChanges = true }
+            HStack(spacing: 6) {
+                TextField("曲线名称", text: $name)
+                    .font(Theme.text(14, .semibold))
+                    .foregroundStyle(Theme.fg)
+                    .focused($isEditingName)
+                    .submitLabel(.done)
+                    .onSubmit { dismissKeyboard() }
+                    .onChange(of: name) { _, _ in hasChanges = true }
+                    .frame(minWidth: 120, maxWidth: 260)
 
-            Spacer(minLength: 6)
+                if isEditingName {
+                    Button("完成") {
+                        dismissKeyboard()
+                    }
+                    .font(Theme.text(11, .semibold))
+                    .foregroundStyle(Theme.bg)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(Theme.fg))
+                    .buttonStyle(.plain)
+                    .fixedSize()
+                }
+            }
 
-            metricsCapsule
-
-            Spacer(minLength: 6)
+            Spacer(minLength: 8)
 
             if metrics.hasStallRisk {
                 Text("失速风险")
                     .font(Theme.text(11, .semibold))
                     .foregroundStyle(Theme.red)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 3.5)
                     .background(Capsule().fill(Theme.red.opacity(0.12)))
+                    .fixedSize()
             }
 
             Button {
+                dismissKeyboard()
                 undo()
             } label: {
                 Image(systemName: "arrow.uturn.backward")
@@ -273,13 +330,14 @@ struct CurveEditorView: View {
             .disabled(undoStack.isEmpty)
 
             Button {
+                dismissKeyboard()
                 withAnimation(.easeInOut(duration: 0.18)) {
                     railCollapsed.toggle()
                 }
             } label: {
-                Image(systemName: railCollapsed ? "sidebar.right" : "rectangle.arrowtriangle.2.outward")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(Theme.fg)
+                Image(systemName: "sidebar.right")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(railCollapsed ? Theme.fg2 : Theme.fg)
                     .frame(width: 28, height: 28)
                     .background(Circle().fill(Theme.fill))
             }
@@ -290,14 +348,16 @@ struct CurveEditorView: View {
                     Text("导出")
                         .font(Theme.text(12, .medium))
                         .foregroundStyle(Theme.fg)
-                        .padding(.horizontal, 11)
+                        .padding(.horizontal, 12)
                         .frame(height: 28)
                         .background(Capsule().fill(Theme.fill))
                 }
                 .buttonStyle(.plain)
+                .fixedSize()
             }
 
             Button {
+                dismissKeyboard()
                 if isEditingActiveFollowCurve {
                     confirmSaveCopy = true
                 } else {
@@ -312,50 +372,11 @@ struct CurveEditorView: View {
                     .background(Capsule().fill(Theme.fg))
             }
             .buttonStyle(PressFeedback())
+            .fixedSize()
         }
         .padding(.horizontal, 14)
         .frame(height: isCompactHeight ? 40 : 46)
         .background(Theme.panel)
-    }
-
-    private var metricsCapsule: some View {
-        let m = metrics
-        return HStack(spacing: 10) {
-            metricChip("总", Format.clock(m.durationSeconds))
-            if let fcSec = m.firstCrackSecond, let fcTemp = m.firstCrackTemp {
-                dividerDot
-                metricChip("一爆", "\(Format.clock(fcSec)) · \(Format.temp(fcTemp))℃")
-            }
-            if let dev = m.developmentSeconds, let dtr = m.developmentPercent {
-                dividerDot
-                metricChip("发展", String(format: "%@ · %.1f%%", Format.clock(dev), dtr), accent: true)
-            }
-            if let rise = m.postCrackTempRise {
-                dividerDot
-                metricChip("温升", String(format: "%+.1f℃", rise))
-            }
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 4)
-        .background(Capsule().fill(Theme.fill))
-        .lineLimit(1)
-    }
-
-    private func metricChip(_ label: String, _ value: String, accent: Bool = false) -> some View {
-        HStack(spacing: 3) {
-            Text(label)
-                .font(Theme.text(11))
-                .foregroundStyle(Theme.fg3)
-            Text(value)
-                .font(Theme.number(11, .semibold))
-                .foregroundStyle(accent ? Theme.accent : Theme.fg)
-        }
-    }
-
-    private var dividerDot: some View {
-        Text("|")
-            .font(Theme.text(10))
-            .foregroundStyle(Theme.line2)
     }
 
     // MARK: - 左侧全幅双画布
@@ -366,26 +387,29 @@ struct CurveEditorView: View {
         let m = metrics
         return VStack(spacing: isCompactHeight ? 6 : 8) {
             // 画布顶状态行
-            HStack(spacing: 10) {
-                HStack(spacing: 6) {
+            HStack(spacing: 8) {
+                HStack(spacing: 5) {
                     Capsule().fill(Theme.accent).frame(width: 12, height: 2.5)
                     Text("目标豆温")
                         .font(Theme.text(11, .medium))
                         .foregroundStyle(Theme.fg)
                 }
+                .fixedSize()
 
                 if ghostTemperatures != nil {
                     Button {
+                        dismissKeyboard()
                         showGhost.toggle()
                     } label: {
                         HStack(spacing: 4) {
                             Rectangle()
                                 .stroke(style: StrokeStyle(lineWidth: 1.2, dash: [3, 2]))
                                 .foregroundStyle(showGhost ? Theme.fg2 : Theme.fg3)
-                                .frame(width: 12, height: 1)
+                                .frame(width: 11, height: 1)
                             Text("参考:\(ghostName ?? "原曲线")")
                                 .font(Theme.text(11))
                                 .foregroundStyle(showGhost ? Theme.fg2 : Theme.fg3)
+                                .lineLimit(1)
                         }
                         .padding(.horizontal, 7)
                         .padding(.vertical, 2)
@@ -395,6 +419,7 @@ struct CurveEditorView: View {
                 }
 
                 Button {
+                    dismissKeyboard()
                     interpolation = (interpolation == .monotoneCubic) ? .linear : .monotoneCubic
                     hasChanges = true
                     refreshExportURL()
@@ -407,6 +432,7 @@ struct CurveEditorView: View {
                         .background(Capsule().fill(Theme.fill))
                 }
                 .buttonStyle(.plain)
+                .fixedSize()
 
                 Spacer(minLength: 6)
 
@@ -414,6 +440,7 @@ struct CurveEditorView: View {
                     .font(Theme.number(11, .medium))
                     .foregroundStyle(Theme.fg2)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.85)
             }
             .padding(.horizontal, 4)
 
@@ -431,7 +458,7 @@ struct CurveEditorView: View {
             // 同步 15s 预测 RoR 副图
             rorChart(ror: ror, metrics: m, isCompactHeight: isCompactHeight)
                 .padding(.horizontal, 8)
-                .padding(.vertical, isCompactHeight ? 4 : 6)
+                .padding(.vertical, isCompactHeight ? 5 : 7)
                 .background(
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .fill(Theme.panel)
@@ -468,7 +495,6 @@ struct CurveEditorView: View {
         let pts = sortedPoints
 
         return Chart {
-            // 失速风险半透明竖带
             ForEach(metrics.stallRanges, id: \.lowerBound) { range in
                 RectangleMark(
                     xStart: .value("开始", Double(range.lowerBound)),
@@ -479,7 +505,6 @@ struct CurveEditorView: View {
                 .foregroundStyle(Theme.red.opacity(0.08))
             }
 
-            // 参考幽灵曲线
             ForEach(displayGhost, id: \.second) { pt in
                 LineMark(
                     x: .value("时间", Double(pt.second)),
@@ -490,7 +515,6 @@ struct CurveEditorView: View {
                 .lineStyle(StrokeStyle(lineWidth: 1.3, dash: [4, 4]))
             }
 
-            // 当前编辑的目标温度曲线
             ForEach(displayMain, id: \.second) { pt in
                 LineMark(
                     x: .value("时间", Double(pt.second)),
@@ -501,7 +525,6 @@ struct CurveEditorView: View {
                 .lineStyle(StrokeStyle(lineWidth: 2.3))
             }
 
-            // 选中节点的纵向准星线
             if let sel = selectedPoint {
                 RuleMark(x: .value("选中", Double(sel.second)))
                     .foregroundStyle(Theme.accent.opacity(0.32))
@@ -541,7 +564,6 @@ struct CurveEditorView: View {
                 if let anchor = proxy.plotFrame {
                     let plotRect = geo[anchor]
                     ZStack(alignment: .topLeading) {
-                        // 控制点圆环手柄与事件引线胶囊
                         ForEach(pts) { pt in
                             if let pos = proxy.position(for: (x: Double(pt.second), y: pt.temperature)) {
                                 let cx = plotRect.minX + pos.x
@@ -549,8 +571,10 @@ struct CurveEditorView: View {
                                 let isSel = pt.id == selectedID
 
                                 if let label = pt.markerLabel {
-                                    let lx = min(plotRect.maxX - 24, max(plotRect.minX + 24, cx - 14))
-                                    let ly = max(plotRect.minY + 12, cy - 22)
+                                    // 靠右端节点（如出豆）向左下方避让，避免压住曲线或贴顶边
+                                    let nearTop = cy - plotRect.minY < 32
+                                    let lx = min(plotRect.maxX - 28, max(plotRect.minX + 26, cx - 18))
+                                    let ly = nearTop ? min(plotRect.maxY - 14, cy + 24) : max(plotRect.minY + 12, cy - 24)
                                     Path { p in
                                         p.move(to: CGPoint(x: cx, y: cy))
                                         p.addLine(to: CGPoint(x: lx, y: ly))
@@ -582,7 +606,6 @@ struct CurveEditorView: View {
                         }
                         .allowsHitTesting(false)
 
-                        // 手势透明捕获层：拖动节点 + 双击空白加点
                         Color.clear
                             .contentShape(Rectangle())
                             .frame(width: plotRect.width, height: plotRect.height)
@@ -590,6 +613,7 @@ struct CurveEditorView: View {
                             .gesture(
                                 DragGesture(minimumDistance: 0)
                                     .onChanged { value in
+                                        if isEditingName { dismissKeyboard() }
                                         handleDrag(location: value.location, plotRect: plotRect, proxy: proxy)
                                     }
                                     .onEnded { _ in
@@ -602,6 +626,7 @@ struct CurveEditorView: View {
                             .simultaneousGesture(
                                 SpatialTapGesture(count: 2)
                                     .onEnded { value in
+                                        if isEditingName { dismissKeyboard() }
                                         handleDoubleTap(location: value.location, plotRect: plotRect, proxy: proxy)
                                     }
                             )
@@ -613,7 +638,6 @@ struct CurveEditorView: View {
 
     private func handleDrag(location: CGPoint, plotRect: CGRect, proxy: ChartProxy) {
         let sorted = sortedPoints
-        // 首次按下时命中半径 34pt 内最近的控制点
         if draggingID == nil {
             var nearestID: UUID?
             var bestDist = CGFloat(34)
@@ -668,7 +692,7 @@ struct CurveEditorView: View {
         showToast("已添加节点 \(Format.clock(sec)) · \(Format.temp(temp))℃")
     }
 
-    // MARK: - 同步 15s 预测 RoR 副图
+    // MARK: - 同步 15s 预测 RoR 副图（拉开标题与纵轴顶部刻度间距，杜绝重叠）
 
     private func rorChart(ror: [(second: Int, ror: Double)],
                           metrics: CurveEditorEngine.Metrics,
@@ -679,20 +703,21 @@ struct CurveEditorView: View {
         let mid = ((lo + hi) / 2).rounded()
         let displayRoR = stridePoints(ror, step: 2)
 
-        return VStack(alignment: .leading, spacing: 2) {
-            HStack {
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
                 HStack(spacing: 5) {
                     Circle().fill(Theme.fg).frame(width: 5, height: 5)
                     Text("预测 RoR（15s 回归 · ℃/min）")
                         .font(Theme.text(10))
                         .foregroundStyle(Theme.fg2)
                 }
-                Spacer()
+                Spacer(minLength: 8)
                 if let avg = metrics.devRoRAvg, let minVal = metrics.devRoRMin {
                     Text(String(format: "后段均 %.1f · 最低 %.1f%@",
                                 avg, minVal, metrics.hasStallRisk ? "（失速风险）" : ""))
                         .font(Theme.number(10, .medium))
                         .foregroundStyle(metrics.hasStallRisk ? Theme.red : Theme.fg2)
+                        .padding(.trailing, 4)
                 }
             }
 
@@ -710,7 +735,6 @@ struct CurveEditorView: View {
                     .lineStyle(StrokeStyle(lineWidth: 1.5))
                 }
 
-                // 标红失速风险点
                 ForEach(displayRoR.filter { $0.second >= CurveEditorEngine.stallIgnoreBeforeSecond && $0.ror <= CurveEditorEngine.stallRoRThreshold }, id: \.second) { pt in
                     PointMark(
                         x: .value("时间", Double(pt.second)),
@@ -736,7 +760,8 @@ struct CurveEditorView: View {
                     }
                 }
             }
-            .frame(height: isCompactHeight ? 48 : 68)
+            .padding(.top, 2)
+            .frame(height: isCompactHeight ? 46 : 66)
         }
     }
 
@@ -770,7 +795,10 @@ struct CurveEditorView: View {
     }
 
     private func toolPill(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        Button {
+            dismissKeyboard()
+            action()
+        } label: {
             Text(title)
                 .font(Theme.text(11, .medium))
                 .foregroundStyle(Theme.fg)
@@ -837,7 +865,7 @@ struct CurveEditorView: View {
         }
     }
 
-    // MARK: - 右侧贴边微调与节点清单栏
+    // MARK: - 右侧贴边微调、节点清单与底部 2×2 预测指标卡
 
     private func rightRail(isCompactHeight: Bool) -> some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -852,24 +880,36 @@ struct CurveEditorView: View {
 
             if !isCompactHeight || railTab == .tune {
                 selectedNodeInspector
+                if isCompactHeight {
+                    Spacer(minLength: 4)
+                    Hairline()
+                    metricsGridCard
+                }
             }
 
             if !isCompactHeight {
                 Hairline()
-            }
-
-            if !isCompactHeight || railTab == .list {
+                nodeListSection
+                Hairline()
+                metricsGridCard
+            } else if railTab == .list {
                 nodeListSection
             }
         }
-        .padding(12)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
         .frame(maxHeight: .infinity, alignment: .top)
         .background(Theme.panel)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if isEditingName { dismissKeyboard() }
+        }
     }
 
     private func railTabButton(_ title: String, target: RailTab) -> some View {
         let active = railTab == target
         return Button {
+            dismissKeyboard()
             railTab = target
         } label: {
             Text(title)
@@ -887,6 +927,7 @@ struct CurveEditorView: View {
         let sel = selectedPoint
         let canDelete = sel != nil && sel?.second != 0 && sorted.count > 2
         let isStart = sel?.second == 0
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 6), count: 3)
 
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
@@ -895,6 +936,7 @@ struct CurveEditorView: View {
                     .foregroundStyle(Theme.fg)
                 Spacer()
                 Button("删除") {
+                    dismissKeyboard()
                     deleteSelected()
                 }
                 .font(Theme.text(11, .medium))
@@ -903,46 +945,28 @@ struct CurveEditorView: View {
                 .buttonStyle(.plain)
             }
 
-            // 时间微调
-            HStack {
-                Text("时间")
-                    .font(Theme.text(11))
-                    .foregroundStyle(Theme.fg3)
-                Spacer()
-                HStack(spacing: 8) {
-                    miniStep("minus", enabled: !isStart) { adjustSelected(deltaSec: -5, deltaTemp: 0) }
-                    Text(sel.map { Format.clock($0.second) } ?? "--")
-                        .font(Theme.number(12, .semibold))
-                        .foregroundStyle(Theme.fg)
-                        .frame(width: 44)
-                    miniStep("plus", enabled: !isStart) { adjustSelected(deltaSec: 5, deltaTemp: 0) }
-                }
+            // 时间与温度步进统一右对齐列宽（- / 固定宽数值 / + 严格上下对齐）
+            VStack(spacing: 6) {
+                stepperRow(
+                    title: "时间",
+                    valueText: sel.map { Format.clock($0.second) } ?? "--",
+                    canMinus: !isStart,
+                    canPlus: !isStart,
+                    onMinus: { adjustSelected(deltaSec: -5, deltaTemp: 0) },
+                    onPlus: { adjustSelected(deltaSec: 5, deltaTemp: 0) }
+                )
+                stepperRow(
+                    title: "温度",
+                    valueText: sel.map { "\(Format.temp($0.temperature))℃" } ?? "--",
+                    canMinus: sel != nil,
+                    canPlus: sel != nil,
+                    onMinus: { adjustSelected(deltaSec: 0, deltaTemp: -0.5) },
+                    onPlus: { adjustSelected(deltaSec: 0, deltaTemp: 0.5) }
+                )
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.fill))
 
-            // 温度微调
-            HStack {
-                Text("温度")
-                    .font(Theme.text(11))
-                    .foregroundStyle(Theme.fg3)
-                Spacer()
-                HStack(spacing: 8) {
-                    miniStep("minus", enabled: sel != nil) { adjustSelected(deltaSec: 0, deltaTemp: -0.5) }
-                    Text(sel.map { "\(Format.temp($0.temperature))℃" } ?? "--")
-                        .font(Theme.number(12, .semibold))
-                        .foregroundStyle(Theme.fg)
-                        .frame(width: 54)
-                    miniStep("plus", enabled: sel != nil) { adjustSelected(deltaSec: 0, deltaTemp: 0.5) }
-                }
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.fill))
-
-            // 节点事件绑定标签
-            WrapLayout(spacing: 5) {
+            // 6 个事件标签按 3×2 等宽网格整齐排列
+            LazyVGrid(columns: columns, spacing: 6) {
                 markerChip(nil, title: "无标记", selected: sel?.markerLabel == nil)
                 ForEach(CurveEditorEngine.markerLabels, id: \.self) { label in
                     markerChip(label, title: label, selected: sel?.markerLabel == label)
@@ -951,8 +975,34 @@ struct CurveEditorView: View {
         }
     }
 
+    private func stepperRow(title: String,
+                            valueText: String,
+                            canMinus: Bool,
+                            canPlus: Bool,
+                            onMinus: @escaping () -> Void,
+                            onPlus: @escaping () -> Void) -> some View {
+        HStack(spacing: 8) {
+            Text(title)
+                .font(Theme.text(11))
+                .foregroundStyle(Theme.fg3)
+            Spacer(minLength: 4)
+            miniStep("minus", enabled: canMinus, action: onMinus)
+            Text(valueText)
+                .font(Theme.number(12, .semibold))
+                .foregroundStyle(Theme.fg)
+                .frame(width: 60, alignment: .center)
+            miniStep("plus", enabled: canPlus, action: onPlus)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.fill))
+    }
+
     private func miniStep(_ symbol: String, enabled: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        Button {
+            dismissKeyboard()
+            action()
+        } label: {
             Image(systemName: symbol)
                 .font(.system(size: 10, weight: .semibold))
                 .foregroundStyle(Theme.fg)
@@ -966,16 +1016,60 @@ struct CurveEditorView: View {
 
     private func markerChip(_ label: String?, title: String, selected: Bool) -> some View {
         Button {
+            dismissKeyboard()
             setMarker(label)
         } label: {
             Text(title)
                 .font(Theme.text(11, selected ? .semibold : .regular))
                 .foregroundStyle(selected ? Theme.bg : Theme.fg2)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 5)
                 .background(Capsule().fill(selected ? Theme.fg : Theme.fill))
         }
         .buttonStyle(.plain)
+    }
+
+    /// 2×2 烘焙预测指标格：替代原先在顶栏被挤压的指标胶囊，同时平衡右侧栏下半区留白
+    private var metricsGridCard: some View {
+        let m = metrics
+        let fcText: String = {
+            guard let s = m.firstCrackSecond, let t = m.firstCrackTemp else { return "未标记" }
+            return "\(Format.clock(s)) · \(Int(t.rounded()))℃"
+        }()
+        let dtrText: String = {
+            guard let dev = m.developmentSeconds, let pct = m.developmentPercent else { return "--" }
+            return String(format: "%.1f%% (%@)", pct, Format.clock(dev))
+        }()
+        let riseText: String = {
+            guard let rise = m.postCrackTempRise else { return "--" }
+            return String(format: "%+.1f℃", rise)
+        }()
+        let columns = [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)]
+
+        return LazyVGrid(columns: columns, spacing: 6) {
+            metricCell(label: "总时长", value: Format.clock(m.durationSeconds))
+            metricCell(label: "预计一爆", value: fcText)
+            metricCell(label: "发展率 DTR", value: dtrText, accent: m.developmentPercent != nil)
+            metricCell(label: "一爆后温升", value: riseText)
+        }
+    }
+
+    private func metricCell(label: String, value: String, accent: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label)
+                .font(Theme.text(10))
+                .foregroundStyle(Theme.fg3)
+                .lineLimit(1)
+            Text(value)
+                .font(Theme.number(11, .semibold))
+                .foregroundStyle(accent ? Theme.accent : Theme.fg)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.fill.opacity(0.75)))
     }
 
     private var nodeListSection: some View {
@@ -995,6 +1089,7 @@ struct CurveEditorView: View {
                     ForEach(sorted) { pt in
                         let isSel = pt.id == selectedID
                         Button {
+                            dismissKeyboard()
                             selectedID = pt.id
                         } label: {
                             HStack(spacing: 6) {
@@ -1101,7 +1196,6 @@ struct CurveEditorView: View {
     private func insertMidpointNode() {
         let sorted = sortedPoints
         guard sorted.count >= 2 else { return }
-        // 优先在选中点之后一段插点，否则找时间间隔最大的段插点
         var insertAfter = 0
         if let activeID = selectedID,
            let idx = sorted.firstIndex(where: { $0.id == activeID }),
@@ -1154,7 +1248,7 @@ struct CurveEditorView: View {
             central.selectedCurve = built
         }
         onSaved?(built)
-        dismiss()
+        closeEditor()
     }
 
     private func refreshExportURL() {

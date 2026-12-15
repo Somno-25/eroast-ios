@@ -56,8 +56,15 @@ struct RootView: View {
             CurveSheet(isPresented: $showCurves) { session in
                 showCurves = false
                 Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(260))
-                    curveEditorSession = session
+                    try? await Task.sleep(for: .milliseconds(220))
+                    var tx = Transaction()
+                    tx.disablesAnimations = true
+                    withTransaction(tx) {
+                        curveEditorSession = session
+                    }
+                    #if os(iOS)
+                    OrientationManager.shared.lockLandscape()
+                    #endif
                 }
             }
             .presentationDragIndicator(.visible)
