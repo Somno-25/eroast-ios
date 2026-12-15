@@ -144,6 +144,7 @@ struct RoastDetailView: View {
     @State private var weightInText = ""
     @State private var weightOutText = ""
     @State private var isDeleted = false
+    @State private var editorSession: CurveEditorSession?
 
     var body: some View {
         Group {
@@ -204,6 +205,15 @@ struct RoastDetailView: View {
             guard !isDeleted else { return }
             if let current = record {
                 saveEditableMetadata(from: current)
+            }
+        }
+        .fullScreenCover(item: $editorSession) { session in
+            CurveEditorView(session: session) { saved in
+                if central.followState == .active {
+                    curveMessage = "已保存曲线「\(saved.name)」（正在跟随当前曲线，未自动切换）。"
+                } else {
+                    curveMessage = "已保存并选为当前目标曲线「\(saved.name)」。"
+                }
             }
         }
     }
@@ -497,13 +507,18 @@ struct RoastDetailView: View {
     private func curveSection(_ record: RoastRecord) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             SectionTitle(title: "目标曲线")
-            CapsuleButton("用这一锅生成目标曲线", style: .secondary, enabled: record.samples.count >= 2) {
-                let created = curves.add(from: record)
-                if central.followState == .active {
-                    curveMessage = "已保存曲线「\(created.name)」（正在跟随当前曲线，未自动切换）。"
-                } else {
-                    central.selectedCurve = created
-                    curveMessage = "已生成并选为当前目标曲线。回到「烘焙」页或打开「目标曲线」面板就可以开始跟随。"
+            HStack(spacing: 10) {
+                CapsuleButton("抽点编辑成曲线", style: .primary, enabled: record.samples.count >= 2) {
+                    editorSession = .from(record: record)
+                }
+                CapsuleButton("直接生成曲线", style: .secondary, enabled: record.samples.count >= 2) {
+                    let created = curves.add(from: record)
+                    if central.followState == .active {
+                        curveMessage = "已保存曲线「\(created.name)」（正在跟随当前曲线，未自动切换）。"
+                    } else {
+                        central.selectedCurve = created
+                        curveMessage = "已生成并选为当前目标曲线。回到「烘焙」页或打开「目标曲线」面板就可以开始跟随。"
+                    }
                 }
             }
             if let curveMessage {

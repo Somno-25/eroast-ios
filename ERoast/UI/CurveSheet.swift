@@ -8,6 +8,8 @@ struct CurveSheet: View {
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var curves: CurveStore
     @Binding var isPresented: Bool
+    /// 由 RootView 接管横屏全屏编辑器弹出，避免 Sheet 内嵌 FullScreenCover 的转屏冲突
+    var onOpenEditor: ((CurveEditorSession) -> Void)? = nil
 
     @State private var showImporter = false
     @State private var confirmDelete: RoastCurve?
@@ -111,12 +113,35 @@ struct CurveSheet: View {
             ForEach(curves.curves) { curve in
                 curveRow(curve)
             }
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
+                Menu {
+                    ForEach(CurveEditorEngine.Template.allCases) { template in
+                        Button {
+                            openEditor(.from(template: template))
+                        } label: {
+                            Text("\(template.title)（\(template.subtitle)）")
+                        }
+                    }
+                } label: {
+                    Text("+ 新建曲线")
+                        .font(Theme.text(13, .medium))
+                        .foregroundStyle(Theme.bg)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 44)
+                        .background(Capsule().fill(Theme.fg))
+                }
                 CapsuleButton("导入 .alog") {
                     showImporter = true
                 }
-                CapsuleButton("用当前这锅生成", enabled: canMakeFromRecord) {
-                    makeCurve()
+            }
+            if canMakeFromRecord {
+                HStack(spacing: 10) {
+                    CapsuleButton("用当前这锅生成") {
+                        makeCurve()
+                    }
+                    CapsuleButton("当前这锅抽点编辑") {
+                        openEditor(.from(record: central.liveRecord))
+                    }
                 }
             }
             if !settings.hubURL.trimmingCharacters(in: .whitespaces).isEmpty {
@@ -162,6 +187,16 @@ struct CurveSheet: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(PressFeedback())
+            Button {
+                openEditor(.from(curve: curve))
+            } label: {
+                Image(systemName: "slider.horizontal.3")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(Theme.fg2)
+                    .frame(width: 32, height: 32)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
             Button {
                 confirmDelete = curve
             } label: {
@@ -233,6 +268,10 @@ struct CurveSheet: View {
             }
             pullingCloud = false
         }
+    }
+
+    private func openEditor(_ session: CurveEditorSession) {
+        onOpenEditor?(session)
     }
 
     private func delete(_ curve: RoastCurve) {

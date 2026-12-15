@@ -12,6 +12,7 @@ enum Demo {
         case devices
         case records
         case record       // 一锅的详情
+        case editor       // 横屏曲线编辑器
     }
 
     static var screen: Screen? {

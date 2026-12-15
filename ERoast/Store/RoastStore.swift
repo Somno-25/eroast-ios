@@ -182,4 +182,19 @@ final class CurveStore: ObservableObject {
         upsert(curve)
         return curve
     }
+
+    /// 导出曲线为 Artisan 3.x `.alog` 临时文件供共享或备份
+    func exportURL(for curve: RoastCurve) throws -> URL {
+        let data = try AlogWriter.data(for: curve)
+        let rawName = curve.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let invalidChars = CharacterSet(charactersIn: "/\\:*?\"<>|\r\n")
+        let replaced = rawName
+            .components(separatedBy: invalidChars)
+            .joined(separator: "-")
+            .trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+        let safeName = replaced.isEmpty ? "目标曲线" : replaced
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(safeName).alog")
+        try data.write(to: url, options: .atomic)
+        return url
+    }
 }

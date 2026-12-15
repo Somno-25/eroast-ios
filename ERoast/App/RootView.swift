@@ -9,6 +9,7 @@ struct RootView: View {
     @State private var showDevices = false
     @State private var showSettings = false
     @State private var showCurves = false
+    @State private var curveEditorSession: CurveEditorSession?
     @State private var importError: String?
 
     enum Tab {
@@ -52,10 +53,19 @@ struct RootView: View {
             .presentationBackground(Theme.panel)
         }
         .sheet(isPresented: $showCurves) {
-            CurveSheet(isPresented: $showCurves)
-                .presentationDragIndicator(.visible)
-                .presentationCornerRadius(24)
-                .presentationBackground(Theme.panel)
+            CurveSheet(isPresented: $showCurves) { session in
+                showCurves = false
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(260))
+                    curveEditorSession = session
+                }
+            }
+            .presentationDragIndicator(.visible)
+            .presentationCornerRadius(24)
+            .presentationBackground(Theme.panel)
+        }
+        .fullScreenCover(item: $curveEditorSession) { session in
+            CurveEditorView(session: session)
         }
         .onChange(of: scenePhase) { _, phase in
             // 切到后台时先把记录存一份，免得进程被结束后数据丢失
@@ -90,6 +100,7 @@ struct RootView: View {
                 case .settings: showSettings = true
                 case .curves: showCurves = true
                 case .devices: showDevices = true
+                case .editor: curveEditorSession = .from(template: .kenyaSOE)
                 default: break
                 }
             }

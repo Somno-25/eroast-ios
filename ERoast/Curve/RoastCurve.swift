@@ -1,11 +1,39 @@
 import Foundation
 
-/// 一条目标曲线：每一秒对应的豆温，下标就是秒数
+/// 一条目标曲线：每一秒对应的豆温，下标就是秒数。
+/// 编辑器通过 `controlPoints` + `interpolation` 采样生成 `temperatures` 与 `markers`，
+/// 保持旧 JSON、HubSync 与逐秒 R9 跟随 100% 向后兼容。
 struct RoastCurve: Codable, Equatable, Identifiable {
     struct Marker: Codable, Equatable, Identifiable {
         var second: Int
         var label: String
         var id: String { "\(second)-\(label)" }
+    }
+
+    struct ControlPoint: Codable, Equatable, Identifiable {
+        var id: UUID
+        var second: Int
+        var temperature: Double
+        var markerLabel: String?
+
+        init(id: UUID = UUID(), second: Int, temperature: Double, markerLabel: String? = nil) {
+            self.id = id
+            self.second = second
+            self.temperature = temperature
+            self.markerLabel = markerLabel
+        }
+    }
+
+    enum Interpolation: String, Codable, Equatable, CaseIterable {
+        case monotoneCubic
+        case linear
+
+        var label: String {
+            switch self {
+            case .monotoneCubic: return "PCHIP 保形"
+            case .linear: return "折线"
+            }
+        }
     }
 
     var id: UUID
@@ -14,19 +42,28 @@ struct RoastCurve: Codable, Equatable, Identifiable {
     var beanName: String
     var temperatures: [Double]
     var markers: [Marker]
+    var controlPoints: [ControlPoint]?
+    var interpolation: Interpolation?
+    var note: String?
 
     init(id: UUID = UUID(),
          name: String,
          createdAt: Date = Date(),
          beanName: String = "",
          temperatures: [Double],
-         markers: [Marker] = []) {
+         markers: [Marker] = [],
+         controlPoints: [ControlPoint]? = nil,
+         interpolation: Interpolation? = nil,
+         note: String? = nil) {
         self.id = id
         self.name = name
         self.createdAt = createdAt
         self.beanName = beanName
         self.temperatures = temperatures
         self.markers = markers
+        self.controlPoints = controlPoints
+        self.interpolation = interpolation
+        self.note = note
     }
 
     var durationSeconds: Int { max(0, temperatures.count - 1) }
@@ -430,6 +467,91 @@ enum AlogWriter {
         object["specialeventstype"] = record.events.map { _ in 0 }
         object["specialeventsvalue"] = record.events.map { _ in 0 }
         object["specialeventsStrings"] = record.events.map { $0.kind.label }
+
+        return try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+    }
+
+    /// 把一条目标曲线写成 Artisan 3.x 通用的 .alog 文件，便于电脑端复盘、备份或分享。
+    static func data(for curve: RoastCurve) throws -> Data {
+        let count = curve.temperatures.count
+        let duration = curve.durationSeconds
+        let times = (0..<count).map { Double($0) }
+        let temps = curve.temperatures.map { ($0 * 10).rounded() / 10 }
+        let title = curve.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? "目标曲线 \(Format.isoDate(curve.createdAt))"
+            : curve.name
+        let beans = curve.beanName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? title : curve.beanName
+
+        var object: [String: Any] = [
+            "recording_version": "3.0.2",
+            "version": "3.0.2",
+            "mode": "C",
+            "title": title,
+            "beans": beans,
+            "roastertype": "E-Meter",
+            "roastdate": Format.artisanDate(curve.createdAt),
+            "roastisodate": Format.isoDate(curve.createdAt),
+            "roasttime": Format.clockOfDay(curve.createdAt),
+            "roastepoch": Int(curve.createdAt.timeIntervalSince1970),
+            "roasttzoffset": TimeZone.current.secondsFromGMT(for: curve.createdAt),
+            "samplinginterval": samplingInterval,
+            "xmin": 0,
+            "xmax": duration,
+            "ymin": 0,
+            "ymax": 300,
+            "zmin": 0,
+            "zmax": 100,
+            "timex": times,
+            "temp1": temps,
+            "temp2": temps,
+            "phases": [String](),
+            "etypes": [String](),
+            "sourcetypes": [String](),
+        ]
+
+        // 标准 timeindex = [CHARGE, DRY, FCs, FCe, SCs, SCe, DROP, COOL]
+        var timeindex = [0, 0, 0, 0, 0, 0, max(0, count - 1), 0]
+        var computed: [String: Any] = [
+            "CHARGE_BT": temps.first ?? 0,
+            "DROP_time": duration,
+            "DROP_BT": temps.last ?? 0,
+            "DROP_ET": temps.last ?? 0,
+            "totaltime": duration,
+        ]
+        let labelMap: [(label: String, key: String, slot: Int)] = [
+            ("脱水", "DRY", 1),
+            ("一爆", "FCs", 2),
+            ("一爆末", "FCe", 3),
+            ("二爆", "SCs", 4),
+            ("出豆", "DROP", 6),
+        ]
+        for spec in labelMap {
+            if let marker = curve.markers.first(where: { $0.label == spec.label }),
+               marker.second >= 0, marker.second < count {
+                timeindex[spec.slot] = marker.second
+                computed["\(spec.key)_time"] = marker.second
+                computed["\(spec.key)_BT"] = temps[marker.second]
+            }
+        }
+        if let dry = curve.markers.first(where: { $0.label == "脱水" }) {
+            computed["dryphasetime"] = dry.second
+            if let fc = curve.markers.first(where: { $0.label == "一爆" }) {
+                computed["midphasetime"] = max(0, fc.second - dry.second)
+            }
+        }
+        if let fc = curve.markers.first(where: { $0.label == "一爆" }) {
+            computed["finishphasetime"] = max(0, duration - fc.second)
+        }
+
+        object["timeindex"] = timeindex
+        object["computed"] = computed
+        for (key, value) in computed {
+            object[key] = value
+        }
+        object["specialevents"] = curve.markers.map(\.second)
+        object["specialeventstype"] = curve.markers.map { _ in 0 }
+        object["specialeventsvalue"] = curve.markers.map { _ in 0 }
+        object["specialeventsStrings"] = curve.markers.map(\.label)
 
         return try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
     }

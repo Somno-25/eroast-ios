@@ -8,7 +8,7 @@
 
 <p>
   <img src="https://img.shields.io/badge/Platform-iOS%2017%2B-171717?style=flat-square&labelColor=f2f2f2" alt="Platform iOS 17+" />
-  <img src="https://img.shields.io/badge/Version-0.7.10-8C5A2B?style=flat-square&labelColor=f2f2f2" alt="Version 0.7.10" />
+  <img src="https://img.shields.io/badge/Version-0.8.0-8C5A2B?style=flat-square&labelColor=f2f2f2" alt="Version 0.8.0" />
   <img src="https://img.shields.io/badge/Protocol-BLE%20%C2%B7%20Modbus%20RTU-171717?style=flat-square&labelColor=f2f2f2" alt="BLE Modbus RTU" />
 </p>
 
@@ -52,6 +52,7 @@
 | **实时图表** | 豆温与目标曲线、拖动查点、事件旗标自动避让；下方小图显示 RoR（15 秒滑动回归）与火力/风力。 |
 | **灵动岛与实时活动** | 烘豆时自动在灵动岛与锁屏展示实时豆温、计时、实测/目标微曲线与三段阶段进度；一爆后紧凑态自动切换为发展率（DTR），锁屏支持安全阶段打点，蓝牙断连即时红点提醒（可在设置中关闭）。 |
 | **曲线跟随与自动化** | 跟随目标曲线逐秒下发目标温度；按目标 RoR 接管并支持微调；自动风力切换与自动排豆（豆温 / 时间条件）。 |
+| **横屏曲线编辑** | 进入编辑自动切换全屏横屏；支持 PCHIP 单调保形插值拖拽节点、同轴 15 秒预测 RoR 与失速风险提醒、参考幽灵线叠层、历史记录 RDP 自动抽点微调、批处理平移/发展段伸缩及 `.alog` 曲线导出。 |
 | **事件与统计** | 脱水 / 一爆 / 一爆末 / 二爆 / 出豆打点，自动计算发展时间、发展率、失重率与各阶段 RoR。 |
 | **Artisan `.alog`** | 通过文件选择器、共享菜单或「文件」App 导入 `.alog`；记录可导出为 `.alog` / JSON，或直接生成新目标曲线。 |
 | **AI 复盘与云端同步** | 一键复制结构化烘焙报告；配置自建 Coffee Hub 后可上传记录，并拉取 AI 通过 MCP 下发的目标曲线。 |
@@ -106,7 +107,7 @@ xcodebuild test -project ERoast.xcodeproj -scheme ERoast \
 --demo-screen roast
 ```
 
-可选页面：`roast` / `following` / `empty` / `settings` / `curves` / `devices` / `records` / `record`。
+可选页面：`roast` / `following` / `empty` / `settings` / `curves` / `devices` / `records` / `record` / `editor`。
 
 **Windows + WSL2 本地发布**（需要 WSL 中的 `omarchy-apple-dev` 与已登录的 `gh` CLI）：
 
@@ -128,14 +129,14 @@ node scripts/release-local.mjs --notes "本次更新说明"
 | :--- | :--- |
 | `ERoast/App/` | 应用入口、页面路由与 `eroast://` 深链处理 |
 | `ERoast/Ble/` | CoreBluetooth 连接与读写队列、Modbus RTU 编解码、寄存器表 |
-| `ERoast/Curve/` | 目标曲线模型与 `.alog` 读写 |
+| `ERoast/Curve/` | 目标曲线模型、PCHIP 保形插值 / RDP 抽点引擎与 `.alog` 读写 |
 | `ERoast/LiveActivity/` | 灵动岛共享状态模型、保形微曲线采样与实时活动控制器 |
 | `ERoast/Roast/` | RoR 计算、自动风力 / 排豆状态机、烘焙记录与统计 |
 | `ERoast/Store/` | 本地 JSON 持久化、用户设置、Coffee Hub 同步与 AI 报告 |
-| `ERoast/UI/` | SwiftUI 页面与图表 |
-| `ERoast/Support/` | `Info.plist` 与演示数据 |
+| `ERoast/UI/` | SwiftUI 页面、实时图表与全屏横板曲线编辑器 |
+| `ERoast/Support/` | `Info.plist`、方向锁定管理与演示数据 |
 | `ERoastWidget/` | WidgetKit / ActivityKit 灵动岛与锁屏实时活动扩展 |
-| `ERoastTests/` | Modbus 拆帧、`.alog` 解析、RoR、记录/自动化状态机与灵动岛快照单元测试 |
+| `ERoastTests/` | Modbus 拆帧、`.alog` 解析、曲线算法、RoR、记录/自动化状态机与灵动岛快照单元测试 |
 | `ERoastUITests/` | `.alog` 导入界面测试 |
 | `scripts/` | 自签源生成（`build-source.mjs`）与本地发布（`release-local.mjs`） |
 

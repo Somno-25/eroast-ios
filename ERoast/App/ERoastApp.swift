@@ -2,6 +2,10 @@ import SwiftUI
 
 @main
 struct ERoastApp: App {
+    #if os(iOS)
+    @UIApplicationDelegateAdaptor(OrientationAppDelegate.self) private var appDelegate
+    #endif
+
     @StateObject private var central: ERoastCentral
     @StateObject private var settings: AppSettings
     @StateObject private var roasts: RoastStore
