@@ -2,16 +2,45 @@ import Charts
 import SwiftUI
 
 /// 「记录」页：烘过的每一锅，点进去看曲线、统计，可以编辑、导出和生成曲线。
+/// 宽屏（iPad / Mac）自动切换为左搜索清单 + 右实时复盘分栏。
 struct RecordsView: View {
     @EnvironmentObject var central: ERoastCentral
     @EnvironmentObject var roasts: RoastStore
+    var isWide: Bool = false
+
     @State private var path: [UUID] = []
+    @State private var selectedID: UUID?
+    @State private var searchText = ""
 
     private var isFollowing: Bool {
         central.followState == .active
     }
 
+    private var filteredRoasts: [RoastRecord] {
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return roasts.roasts }
+        return roasts.roasts.filter {
+            $0.beanName.localizedCaseInsensitiveContains(query)
+                || $0.note.localizedCaseInsensitiveContains(query)
+        }
+    }
+
+    private var activeSplitID: UUID? {
+        if let selectedID, filteredRoasts.contains(where: { $0.id == selectedID }) {
+            return selectedID
+        }
+        return filteredRoasts.first?.id
+    }
+
     var body: some View {
+        if isWide {
+            wideSplitBody
+        } else {
+            compactStackBody
+        }
+    }
+
+    private var compactStackBody: some View {
         NavigationStack(path: $path) {
             Group {
                 if roasts.roasts.isEmpty {
@@ -20,7 +49,7 @@ struct RecordsView: View {
                     list
                 }
             }
-            .toolbar(.hidden, for: .navigationBar)
+            .erHideNavBar()
             .navigationDestination(for: UUID.self) { id in
                 RoastDetailView(recordID: id)
             }
@@ -31,6 +60,80 @@ struct RecordsView: View {
                 }
             }
         }
+    }
+
+    private var wideSplitBody: some View {
+        HStack(spacing: 0) {
+            VStack(spacing: 10) {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.fg3)
+                    TextField("按豆名或备注筛选…", text: $searchText)
+                        .font(Theme.text(12))
+                        .foregroundStyle(Theme.fg)
+                        .textFieldStyle(.plain)
+                    if !searchText.isEmpty {
+                        Button { searchText = "" } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 12))
+                                .foregroundStyle(Theme.fg3)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(Capsule().fill(Theme.fill))
+
+                if filteredRoasts.isEmpty {
+                    Text(roasts.roasts.isEmpty ? "还没有烘焙记录" : "没有匹配的记录")
+                        .font(Theme.text(12))
+                        .foregroundStyle(Theme.fg3)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ScrollView {
+                        LazyVStack(spacing: 4) {
+                            ForEach(filteredRoasts) { record in
+                                let isSelected = activeSplitID == record.id
+                                Button {
+                                    selectedID = record.id
+                                } label: {
+                                    row(record)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 10)
+                                        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(isSelected ? Theme.fill : Color.clear))
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .contextMenu {
+                                    Button("删除这一锅", role: .destructive) {
+                                        central.noteRecordDeleted(record.id)
+                                        roasts.remove(record)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(14)
+            .frame(width: 300)
+            .background(Theme.panel)
+
+            Rectangle()
+                .fill(Theme.line)
+                .frame(width: 0.5)
+
+            if let id = activeSplitID {
+                RoastDetailView(recordID: id, embeddedInSplit: true)
+                    .id(id)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                empty
+            }
+        }
+        .background(Theme.bg)
     }
 
     private var empty: some View {
@@ -132,6 +235,8 @@ struct RoastDetailView: View {
     @Environment(\.dismiss) private var dismiss
 
     let recordID: UUID
+    /// 宽屏分栏右侧嵌入展示时启用顶栏标题区与双列复盘布局
+    var embeddedInSplit: Bool = false
 
     @State private var record: RoastRecord?
     @State private var exportURLs: [ExportFormat: URL] = [:]
@@ -156,11 +261,13 @@ struct RoastDetailView: View {
         }
         .background(Theme.bg.ignoresSafeArea())
         .navigationTitle(title)
-        .navigationBarTitleDisplayMode(.inline)
+        .erInlineNavTitle()
         .toolbar {
-            ToolbarItem(placement: .destructiveAction) {
-                Button("删除") { confirmDelete = true }
-                    .foregroundStyle(Theme.red)
+            if !embeddedInSplit {
+                ToolbarItem(placement: .destructiveAction) {
+                    Button("删除") { confirmDelete = true }
+                        .foregroundStyle(Theme.red)
+                }
             }
         }
         .confirmationDialog("删除这一锅？", isPresented: $confirmDelete, titleVisibility: .visible) {
@@ -169,7 +276,7 @@ struct RoastDetailView: View {
                 saveTask?.cancel()
                 saveTask = nil
                 let target = record
-                dismiss()
+                if !embeddedInSplit { dismiss() }
                 if let target {
                     central.noteRecordDeleted(target.id)
                     // 等导航栈开始弹出后再从列表移除，避免详情页与列表同时刷新引发闪退
@@ -221,18 +328,56 @@ struct RoastDetailView: View {
 
     private func content(_ record: RoastRecord) -> some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 26) {
-                RoastChart(samples: record.samples, showsTarget: true, events: record.events, height: 210)
-                RoastLanes(samples: record.samples, xMax: RoastChart.xMax(samples: record.samples, curve: nil))
-                stats(record)
-                editSection(record)
-                aiSection(record)
-                exportSection
-                curveSection(record)
+            VStack(alignment: .leading, spacing: embeddedInSplit ? 20 : 26) {
+                if embeddedInSplit {
+                    HStack(alignment: .center, spacing: 12) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(title)
+                                .font(Theme.text(18, .semibold))
+                                .foregroundStyle(Theme.fg)
+                            Text(Format.dateTime(record.startedAt) + " · " + Format.clock(record.durationSeconds))
+                                .font(Theme.number(12))
+                                .foregroundStyle(Theme.fg3)
+                        }
+                        Spacer()
+                        Button("删除") { confirmDelete = true }
+                            .font(Theme.text(12, .medium))
+                            .foregroundStyle(Theme.red)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(Capsule().fill(Theme.fill))
+                            .buttonStyle(.plain)
+                    }
+                }
+
+                RoastChart(samples: record.samples, showsTarget: true, events: record.events, height: embeddedInSplit ? 250 : 210)
+                RoastLanes(samples: record.samples,
+                           xMax: RoastChart.xMax(samples: record.samples, curve: nil),
+                           horizontal: embeddedInSplit)
+
+                if embeddedInSplit {
+                    HStack(alignment: .top, spacing: 24) {
+                        stats(record)
+                            .frame(maxWidth: .infinity)
+                        VStack(alignment: .leading, spacing: 22) {
+                            editSection(record)
+                            curveSection(record)
+                            aiSection(record)
+                            exportSection
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                } else {
+                    stats(record)
+                    editSection(record)
+                    aiSection(record)
+                    exportSection
+                    curveSection(record)
+                }
             }
             // 曲线上方要放事件名，多留一些空间，免得顶到导航栏
             .padding(.horizontal, 20)
-            .padding(.top, 30)
+            .padding(.top, embeddedInSplit ? 18 : 30)
             .padding(.bottom, 32)
         }
     }
@@ -314,7 +459,7 @@ struct RoastDetailView: View {
             fieldRow("生豆重量") {
                 HStack(spacing: 4) {
                     TextField("—", text: $weightInText)
-                        .keyboardType(.decimalPad)
+                        .erKeyboardDecimal()
                         .multilineTextAlignment(.trailing)
                         .onChange(of: weightInText) { _, newText in
                             let parsed = Self.parseWeight(newText)
@@ -329,7 +474,7 @@ struct RoastDetailView: View {
             fieldRow("熟豆重量") {
                 HStack(spacing: 4) {
                     TextField("—", text: $weightOutText)
-                        .keyboardType(.decimalPad)
+                        .erKeyboardDecimal()
                         .multilineTextAlignment(.trailing)
                         .onChange(of: weightOutText) { _, newText in
                             let parsed = Self.parseWeight(newText)
@@ -408,7 +553,7 @@ struct RoastDetailView: View {
             SectionTitle(title: "AI 复盘")
             HStack(spacing: 10) {
                 CapsuleButton(copiedForGemini ? "已复制报告" : "复制给 Gemini", style: .secondary) {
-                    UIPasteboard.general.string = HubSync.markdownSummary(for: record)
+                    Platform.copyToPasteboard(HubSync.markdownSummary(for: record))
                     copiedForGemini = true
                     Task {
                         try? await Task.sleep(for: .seconds(2))

@@ -1,6 +1,8 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
-/// 顶栏下面只有两个页面：「烘焙」和「记录」；设备、设置、目标曲线都是从底部弹出的面板。
+/// 顶栏导航：紧凑屏（iPhone / 窄分屏）为「烘焙」「记录」+ 曲线抽屉；
+/// 宽屏（iPad 横屏 / MacBook）自动升级为「烘焙」「曲线」「记录」整屏横板三工作区，支持拖拽 `.alog` 导入与防息屏。
 struct RootView: View {
     @EnvironmentObject var central: ERoastCentral
     @EnvironmentObject var settings: AppSettings
@@ -10,9 +12,11 @@ struct RootView: View {
     @State private var showSettings = false
     @State private var showCurves = false
     @State private var importError: String?
+    @State private var isDropTargeted = false
 
     enum Tab {
         case roast
+        case curves
         case records
     }
 
@@ -24,32 +28,59 @@ struct RootView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            switch tab {
-            case .roast:
-                RoastView(showDevices: $showDevices, showCurves: $showCurves)
-            case .records:
-                RecordsView()
+        GeometryReader { geo in
+            let isWide = LayoutMetrics.isWide(geo.size)
+            VStack(spacing: 0) {
+                header(isWide: isWide)
+                if isWide { Hairline() }
+                switch effectiveTab(isWide: isWide) {
+                case .roast:
+                    RoastView(
+                        showDevices: $showDevices,
+                        showCurves: $showCurves,
+                        isWide: isWide,
+                        onOpenCurvesWorkspace: isWide ? { withAnimation(.easeInOut(duration: 0.18)) { tab = .curves } } : nil
+                    )
+                case .curves:
+                    CurvesWorkspaceView()
+                case .records:
+                    RecordsView(isWide: isWide)
+                }
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+            .overlay {
+                if isDropTargeted {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .stroke(Theme.accent, style: StrokeStyle(lineWidth: 2, dash: [8, 6]))
+                        .background(Theme.accent.opacity(0.08))
+                        .overlay {
+                            Text("松开导入 Artisan .alog 曲线")
+                                .font(Theme.text(15, .semibold))
+                                .foregroundStyle(Theme.fg)
+                                .padding(.horizontal, 18)
+                                .padding(.vertical, 10)
+                                .background(Capsule().fill(Theme.panel))
+                        }
+                        .padding(12)
+                        .allowsHitTesting(false)
+                }
+            }
+            .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
+                handleDroppedFiles(providers, isWide: isWide)
             }
         }
         .background(Theme.bg.ignoresSafeArea())
         .tint(Theme.fg)
-        // 设备、设置和目标曲线统一使用系统底部抽屉（24pt 圆角、无阴影）
+        // 设备、设置和目标曲线统一使用跨平台适配面板
         .sheet(isPresented: $showDevices) {
             DeviceSheet(isPresented: $showDevices)
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
-                .presentationCornerRadius(24)
-                .presentationBackground(Theme.panel)
+                .erSheetChrome(mediumDetent: true)
         }
         .sheet(isPresented: $showSettings) {
             SettingsSheet(isPresented: $showSettings) {
                 showDevices = true
             }
-            .presentationDragIndicator(.visible)
-            .presentationCornerRadius(24)
-            .presentationBackground(Theme.panel)
+            .erSheetChrome()
         }
         .sheet(isPresented: $showCurves) {
             CurveSheet(isPresented: $showCurves) { session in
@@ -57,9 +88,15 @@ struct RootView: View {
                     showCurves = false
                 })
             }
-            .presentationDragIndicator(.visible)
-            .presentationCornerRadius(24)
-            .presentationBackground(Theme.panel)
+            .erSheetChrome()
+        }
+        .onChange(of: central.isRecording) { _, recording in
+            Platform.setIdleTimerDisabled(recording)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .eroastSwitchTab)) { note in
+            if let target = note.object as? Tab {
+                withAnimation(.easeInOut(duration: 0.18)) { tab = target }
+            }
         }
         .onChange(of: scenePhase) { _, phase in
             // 切到后台时先把记录存一份，免得进程被结束后数据丢失
@@ -71,11 +108,17 @@ struct RootView: View {
             }
         }
         // 1) 灵动岛/锁屏实时活动深链（eroast://roast、eroast://mark/<kind>）
-        // 2) 在「文件」里长按 .alog → 共享 → 烘豆
+        // 2) 在「文件」/ Finder 里用烘豆打开 .alog
         .onOpenURL { url in
             if handleLiveActivityURL(url) { return }
             importError = central.importCurve(at: url)
-            showCurves = importError == nil
+            if importError == nil {
+                #if os(macOS)
+                tab = .curves
+                #else
+                showCurves = true
+                #endif
+            }
         }
         .alert("导入失败", isPresented: Binding(
             get: { importError != nil },
@@ -92,7 +135,12 @@ struct RootView: View {
                 try? await Task.sleep(for: .milliseconds(700))
                 switch screen {
                 case .settings: showSettings = true
-                case .curves: showCurves = true
+                case .curves:
+                    #if os(macOS)
+                    tab = .curves
+                    #else
+                    showCurves = true
+                    #endif
                 case .devices: showDevices = true
                 case .editor:
                     OrientationManager.shared.openCurveEditor(session: .from(template: .kenyaSOE))
@@ -102,9 +150,40 @@ struct RootView: View {
         }
     }
 
+    private func effectiveTab(isWide: Bool) -> Tab {
+        if !isWide && tab == .curves { return .roast }
+        return tab
+    }
+
+    private func handleDroppedFiles(_ providers: [NSItemProvider], isWide: Bool) -> Bool {
+        guard let provider = providers.first(where: { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }) else {
+            return false
+        }
+        provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+            let url: URL?
+            if let data = item as? Data {
+                url = URL(dataRepresentation: data, relativeTo: nil)
+            } else {
+                url = item as? URL
+            }
+            guard let url else { return }
+            Task { @MainActor in
+                importError = central.importCurve(at: url)
+                if importError == nil {
+                    if isWide {
+                        tab = .curves
+                    } else {
+                        showCurves = true
+                    }
+                }
+            }
+        }
+        return true
+    }
+
     // MARK: - 顶栏
 
-    private var header: some View {
+    private func header(isWide: Bool) -> some View {
         HStack(spacing: 10) {
             Button {
                 showDevices = true
@@ -122,22 +201,36 @@ struct RootView: View {
             }
             .buttonStyle(.plain)
 
+            if isWide && Platform.isMac {
+                Text("拖入 .alog 直接导入")
+                    .font(Theme.text(11))
+                    .foregroundStyle(Theme.fg3)
+            }
+
             Spacer(minLength: 8)
 
-            tabPicker
+            tabPicker(isWide: isWide)
+
+            if isWide {
+                Spacer(minLength: 8)
+            }
 
             IconButton(systemName: "gearshape") {
                 showSettings = true
             }
         }
-        .padding(.horizontal, 20)
-        .padding(.top, 12)
-        .padding(.bottom, 12)
+        .padding(.horizontal, isWide ? 18 : 20)
+        .padding(.top, isWide ? 10 : 12)
+        .padding(.bottom, isWide ? 10 : 12)
+        .background(isWide ? Theme.panel : Theme.bg)
     }
 
-    private var tabPicker: some View {
+    private func tabPicker(isWide: Bool) -> some View {
         HStack(spacing: 2) {
             tabButton("烘焙", tab: .roast)
+            if isWide {
+                tabButton("曲线", tab: .curves)
+            }
             tabButton("记录", tab: .records)
         }
         .padding(3)
@@ -198,4 +291,8 @@ struct RootView: View {
         }
         return true
     }
+}
+
+extension Notification.Name {
+    static let eroastSwitchTab = Notification.Name("com.somno25.eroast.switchTab")
 }

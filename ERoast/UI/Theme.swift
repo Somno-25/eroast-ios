@@ -1,5 +1,9 @@
 import SwiftUI
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 
 /// 设计变量，沿用 brew-guide 的灰阶风格（与 BeanCard 的 Theme 一致）。
 /// 整个界面只用灰阶；曲线线和「停止」这类会改变加热状态的按钮才用色。
@@ -59,6 +63,17 @@ extension Color {
                          lightAlpha: CGFloat = 1.0,
                          dark: UInt32,
                          darkAlpha: CGFloat = 1.0) -> Color {
+        #if os(macOS)
+        Color(nsColor: NSColor(name: nil) { appearance in
+            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            let hex = isDark ? dark : light
+            let alpha = isDark ? darkAlpha : lightAlpha
+            return NSColor(srgbRed: CGFloat((hex >> 16) & 0xFF) / 255,
+                           green: CGFloat((hex >> 8) & 0xFF) / 255,
+                           blue: CGFloat(hex & 0xFF) / 255,
+                           alpha: alpha)
+        })
+        #else
         Color(uiColor: UIColor { traits in
             let isDark = traits.userInterfaceStyle == .dark
             let hex = isDark ? dark : light
@@ -68,6 +83,7 @@ extension Color {
                            blue: CGFloat(hex & 0xFF) / 255,
                            alpha: alpha)
         })
+        #endif
     }
 }
 

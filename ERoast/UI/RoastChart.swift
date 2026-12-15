@@ -176,6 +176,24 @@ struct RoastChart: View {
                         }
                     }
                     .allowsHitTesting(false)
+
+                    #if os(macOS)
+                    // macOS 专属：鼠标滑过曲线即可实时悬停查点，无需按住拖拽
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .frame(width: plotRect.width, height: plotRect.height)
+                        .position(x: plotRect.midX, y: plotRect.midY)
+                        .onContinuousHover { phase in
+                            switch phase {
+                            case .active(let location):
+                                if let sec: Double = proxy.value(atX: location.x) {
+                                    selectedSecond = max(0, min(Double(xMax), sec))
+                                }
+                            case .ended:
+                                selectedSecond = nil
+                            }
+                        }
+                    #endif
                 }
             }
         }
@@ -347,6 +365,8 @@ struct RoastLanes: View {
     var samples: [RoastSample]
     /// 与上面温度图共用的横轴右端
     var xMax: Int
+    /// 宽屏横板模式下将 RoR 与火/风小图横向并排，给主温度图留出更大画幅
+    var horizontal: Bool = false
 
     private struct RoRPoint: Identifiable {
         let second: Double
@@ -395,83 +415,107 @@ struct RoastLanes: View {
 
     var body: some View {
         let (rorDomain, rorTicks) = rorDomainAndTicks
-        return VStack(alignment: .leading, spacing: 10) {
-            // 小图 1：升温率 RoR 独立坐标系（℃/min）
-            VStack(alignment: .leading, spacing: 4) {
-                legendItem("升温率", color: Theme.fg,
-                           value: latestRoR.map { String(format: "%.1f", $0) } ?? "--", unit: "℃/min")
-                Chart(rorPoints) { point in
-                    if rorPoints.count == 1 {
-                        PointMark(x: .value("时间", point.second), y: .value("升温率", point.value))
-                            .foregroundStyle(Theme.fg)
-                    } else {
-                        LineMark(x: .value("时间", point.second), y: .value("升温率", point.value))
-                            .foregroundStyle(Theme.fg)
-                            .lineStyle(StrokeStyle(lineWidth: 1.5))
-                            .interpolationMethod(.linear)
-                    }
-                }
-                .chartXScale(domain: 0...xMax)
-                .chartYScale(domain: rorDomain)
-                .chartXAxis(.hidden)
-                .chartYAxis {
-                    AxisMarks(position: .trailing, values: rorTicks) { value in
-                        AxisGridLine().foregroundStyle(Theme.line)
-                        AxisValueLabel {
-                            if let num = value.as(Double.self) {
-                                Text("\(Int(num.rounded()))")
-                                    .font(Theme.number(9))
-                                    .foregroundStyle(Theme.fg3)
-                                    .frame(width: 28, alignment: .trailing)
-                            }
-                        }
-                    }
-                }
-                .frame(height: 54)
+        if horizontal {
+            HStack(spacing: 12) {
+                rorLane(domain: rorDomain, ticks: rorTicks, chartHeight: 62)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(laneCardBackground)
+                powerLane(chartHeight: 62)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(laneCardBackground)
             }
+        } else {
+            VStack(alignment: .leading, spacing: 10) {
+                rorLane(domain: rorDomain, ticks: rorTicks, chartHeight: 54)
+                powerLane(chartHeight: 54)
+            }
+        }
+    }
 
-            // 小图 2：火力 + 风力共享 0–100% 坐标系
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 14) {
-                    legendItem("火力", color: Theme.accent,
-                               value: latestFire.map { String(format: "%.0f", $0) } ?? "--", unit: "%")
-                    legendItem("风力", color: Theme.green,
-                               value: latestWind.map { String(format: "%.0f", $0) } ?? "--", unit: "%")
-                    Spacer(minLength: 0)
+    private var laneCardBackground: some View {
+        RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .fill(Theme.panel)
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Theme.line, lineWidth: 0.5))
+    }
+
+    private func rorLane(domain: ClosedRange<Double>, ticks: [Double], chartHeight: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            legendItem("升温率", color: Theme.fg,
+                       value: latestRoR.map { String(format: "%.1f", $0) } ?? "--", unit: "℃/min")
+            Chart(rorPoints) { point in
+                if rorPoints.count == 1 {
+                    PointMark(x: .value("时间", point.second), y: .value("升温率", point.value))
+                        .foregroundStyle(Theme.fg)
+                } else {
+                    LineMark(x: .value("时间", point.second), y: .value("升温率", point.value))
+                        .foregroundStyle(Theme.fg)
+                        .lineStyle(StrokeStyle(lineWidth: 1.5))
+                        .interpolationMethod(.linear)
                 }
-                Chart(powerPoints) { point in
-                    LineMark(
-                        x: .value("时间", point.second),
-                        y: .value("百分比", point.value),
-                        series: .value("系列", point.series)
-                    )
-                    .foregroundStyle(by: .value("系列", point.series))
-                    .lineStyle(StrokeStyle(lineWidth: 1.5))
-                    .interpolationMethod(.linear)
-                }
-                .chartForegroundStyleScale([
-                    "火力": Theme.accent,
-                    "风力": Theme.green,
-                ])
-                .chartLegend(.hidden)
-                .chartXScale(domain: 0...xMax)
-                .chartYScale(domain: 0...100)
-                .chartXAxis(.hidden)
-                .chartYAxis {
-                    AxisMarks(position: .trailing, values: [0, 50, 100]) { value in
-                        AxisGridLine().foregroundStyle(Theme.line)
-                        AxisValueLabel {
-                            if let num = value.as(Double.self) {
-                                Text("\(Int(num))")
-                                    .font(Theme.number(9))
-                                    .foregroundStyle(Theme.fg3)
-                                    .frame(width: 28, alignment: .trailing)
-                            }
+            }
+            .chartXScale(domain: 0...xMax)
+            .chartYScale(domain: domain)
+            .chartXAxis(.hidden)
+            .chartYAxis {
+                AxisMarks(position: .trailing, values: ticks) { value in
+                    AxisGridLine().foregroundStyle(Theme.line)
+                    AxisValueLabel {
+                        if let num = value.as(Double.self) {
+                            Text("\(Int(num.rounded()))")
+                                .font(Theme.number(9))
+                                .foregroundStyle(Theme.fg3)
+                                .frame(width: 28, alignment: .trailing)
                         }
                     }
                 }
-                .frame(height: 54)
             }
+            .frame(height: chartHeight)
+        }
+    }
+
+    private func powerLane(chartHeight: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 14) {
+                legendItem("火力", color: Theme.accent,
+                           value: latestFire.map { String(format: "%.0f", $0) } ?? "--", unit: "%")
+                legendItem("风力", color: Theme.green,
+                           value: latestWind.map { String(format: "%.0f", $0) } ?? "--", unit: "%")
+                Spacer(minLength: 0)
+            }
+            Chart(powerPoints) { point in
+                LineMark(
+                    x: .value("时间", point.second),
+                    y: .value("百分比", point.value),
+                    series: .value("系列", point.series)
+                )
+                .foregroundStyle(by: .value("系列", point.series))
+                .lineStyle(StrokeStyle(lineWidth: 1.5))
+                .interpolationMethod(.linear)
+            }
+            .chartForegroundStyleScale([
+                "火力": Theme.accent,
+                "风力": Theme.green,
+            ])
+            .chartLegend(.hidden)
+            .chartXScale(domain: 0...xMax)
+            .chartYScale(domain: 0...100)
+            .chartXAxis(.hidden)
+            .chartYAxis {
+                AxisMarks(position: .trailing, values: [0, 50, 100]) { value in
+                    AxisGridLine().foregroundStyle(Theme.line)
+                    AxisValueLabel {
+                        if let num = value.as(Double.self) {
+                            Text("\(Int(num))")
+                                .font(Theme.number(9))
+                                .foregroundStyle(Theme.fg3)
+                                .frame(width: 28, alignment: .trailing)
+                        }
+                    }
+                }
+            }
+            .frame(height: chartHeight)
         }
     }
 

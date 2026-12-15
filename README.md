@@ -4,11 +4,11 @@
 
 # 烘豆 ERoast
 
-<p>E-Meter / ERoast 全热风烘豆机的原生 iOS 客户端，基于 SwiftUI 与 CoreBluetooth，无第三方依赖。</p>
+<p>E-Meter / ERoast 全热风烘豆机的原生 Apple 客户端（iPhone / iPad / Mac），基于 SwiftUI 与 CoreBluetooth，无第三方依赖。</p>
 
 <p>
-  <img src="https://img.shields.io/badge/Platform-iOS%2017%2B-171717?style=flat-square&labelColor=f2f2f2" alt="Platform iOS 17+" />
-  <img src="https://img.shields.io/badge/Version-0.8.5-8C5A2B?style=flat-square&labelColor=f2f2f2" alt="Version 0.8.5" />
+  <img src="https://img.shields.io/badge/Platform-iOS%20%C2%B7%20iPadOS%2017%2B%20%7C%20macOS%2014%2B-171717?style=flat-square&labelColor=f2f2f2" alt="Platform iOS iPadOS 17+ macOS 14+" />
+  <img src="https://img.shields.io/badge/Version-0.9.0-8C5A2B?style=flat-square&labelColor=f2f2f2" alt="Version 0.9.0" />
   <img src="https://img.shields.io/badge/Protocol-BLE%20%C2%B7%20Modbus%20RTU-171717?style=flat-square&labelColor=f2f2f2" alt="BLE Modbus RTU" />
 </p>
 
@@ -52,7 +52,8 @@
 | **实时图表** | 豆温与目标曲线、拖动查点、事件旗标自动避让；下方小图显示 RoR（15 秒滑动回归）与火力/风力。 |
 | **灵动岛与实时活动** | 烘豆时自动在灵动岛与锁屏展示实时豆温、计时、实测/目标微曲线与三段阶段进度；一爆后紧凑态自动切换为发展率（DTR），锁屏支持安全阶段打点，蓝牙断连即时红点提醒（可在设置中关闭）。 |
 | **曲线跟随与自动化** | 跟随目标曲线逐秒下发目标温度；按目标 RoR 接管并支持微调；自动风力切换与自动排豆（豆温 / 时间条件）。 |
-| **横屏曲线编辑** | 进入编辑自动切换全屏横屏；支持 PCHIP 单调保形插值拖拽节点、同轴 15 秒预测 RoR 与失速风险提醒、参考幽灵线叠层、历史记录 RDP 自动抽点微调、批处理平移/发展段伸缩及 `.alog` 曲线导出。 |
+| **横屏曲线编辑** | 进入编辑自动切换全屏横屏；支持 PCHIP 单调保形插值拖拽节点、时间/温度直输与长按加速步进、同轴 15 秒预测 RoR 与失速风险提醒、参考幽灵线叠层、历史记录 RDP 自动抽点微调、批处理平移/发展段伸缩及 `.alog` 曲线导出。 |
+| **iPad 与 Mac 宽屏适配** | iPad 全方向 Universal 与原生 macOS（Apple Silicon `ERoastMac`）共享整屏横板三工作区（双栏烘焙台 / 全幅曲线库 / 搜索分栏记录）；Mac 支持鼠标悬停查点、拖拽 `.alog` 直接导入、菜单栏快捷键（`⌘1/2/3`、`⌘N`、`⌘S`、`⌘Z`）与烘焙防息屏。 |
 | **事件与统计** | 脱水 / 一爆 / 一爆末 / 二爆 / 出豆打点，自动计算发展时间、发展率、失重率与各阶段 RoR。 |
 | **Artisan `.alog`** | 通过文件选择器、共享菜单或「文件」App 导入 `.alog`；记录可导出为 `.alog` / JSON，或直接生成新目标曲线。 |
 | **AI 复盘与云端同步** | 一键复制结构化烘焙报告；配置自建 Coffee Hub 后可上传记录，并拉取 AI 通过 MCP 下发的目标曲线。 |
@@ -76,9 +77,13 @@ https://raw.githubusercontent.com/Somno-25/eroast-ios/source/source.json
 
 源由 `scripts/build-source.mjs` 维护，保留最近 6 个版本；GitHub Raw 最长有 5 分钟缓存。
 
-### 方式二：手动安装未签名 IPA
+### 方式二：手动安装未签名 IPA（iPhone / iPad）
 
-在 [Releases](https://github.com/Somno-25/eroast-ios/releases) 下载 `ERoast-v<版本>.<构建号>-unsigned.ipa`，用 Sideloadly、轻松签、全能签或 Feather 等工具签名安装（iOS 17.0+）。
+在 [Releases](https://github.com/Somno-25/eroast-ios/releases) 下载 `ERoast-v<版本>.<构建号>-unsigned.ipa`，用 Sideloadly、轻松签、全能签或 Feather 等工具签名安装（iOS / iPadOS 17.0+，Universal 通用包）。
+
+### 方式三：macOS 原生版（Apple Silicon）
+
+在 [Releases](https://github.com/Somno-25/eroast-ios/releases) 下载 `ERoast-v<版本>.<构建号>-macOS-arm64.zip`，解压后拖入「应用程序」即可运行（macOS 14.0+；首次打开如遇未公证提示，在「系统设置 → 隐私与安全性」点「仍要打开」或在终端执行 `xattr -cr /Applications/ERoast.app`）。
 
 > [!TIP]
 > 灵动岛与锁屏实时活动由内嵌的 `ERoastWidget.appex` 提供（不依赖 App Group 权限）。使用自签工具重签时，请勿勾选「移除扩展 / Remove Extensions」。
@@ -133,8 +138,8 @@ node scripts/release-local.mjs --notes "本次更新说明"
 | `ERoast/LiveActivity/` | 灵动岛共享状态模型、保形微曲线采样与实时活动控制器 |
 | `ERoast/Roast/` | RoR 计算、自动风力 / 排豆状态机、烘焙记录与统计 |
 | `ERoast/Store/` | 本地 JSON 持久化、用户设置、Coffee Hub 同步与 AI 报告 |
-| `ERoast/UI/` | SwiftUI 页面、实时图表与全屏横板曲线编辑器 |
-| `ERoast/Support/` | `Info.plist`、方向锁定管理与演示数据 |
+| `ERoast/UI/` | SwiftUI 页面、实时图表、横屏曲线编辑器与 iPad/Mac 宽屏工作台 |
+| `ERoast/Support/` | `Info.plist`、`Info-macOS.plist`、跨平台桥接、方向锁定管理与演示数据 |
 | `ERoastWidget/` | WidgetKit / ActivityKit 灵动岛与锁屏实时活动扩展 |
 | `ERoastTests/` | Modbus 拆帧、`.alog` 解析、曲线算法、RoR、记录/自动化状态机与灵动岛快照单元测试 |
 | `ERoastUITests/` | `.alog` 导入界面测试 |

@@ -1,9 +1,11 @@
+#if canImport(ActivityKit) && os(iOS)
 import ActivityKit
+#endif
 import Foundation
 
 /// 烘豆灵动岛与锁屏实时活动共享模型（由主 App、ERoastWidget 扩展与单元测试三端共用）。
 /// 不依赖 App Group，所有实时状态通过 ActivityKit ContentState 单向推送，确保各类 P12 证书零额外权限直装。
-struct RoastActivityAttributes: ActivityAttributes, Sendable {
+struct RoastActivityAttributes: Sendable {
 
     /// 蓝牙与记录的连接状态
     enum LinkStatus: String, Codable, Hashable, Sendable {
@@ -131,6 +133,10 @@ struct RoastActivityAttributes: ActivityAttributes, Sendable {
     /// 启动实时活动时的默认标题
     var initialTitle: String
 }
+
+#if canImport(ActivityKit) && os(iOS)
+extension RoastActivityAttributes: ActivityAttributes {}
+#endif
 
 // MARK: - 纯逻辑快照构建器（便于单元测试与主 App 复用）
 

@@ -39,6 +39,7 @@ struct SettingsSheet: View {
                         }
                     }
 
+                    #if os(iOS)
                     group("实时活动") {
                         SettingRow(title: "灵动岛与锁屏实时活动", subtitle: "烘豆时实时展示豆温、微曲线与发展率；一爆后自动切换发展率，断连时红点提醒") {
                             Toggle("", isOn: $settings.liveActivityEnabled)
@@ -46,6 +47,7 @@ struct SettingsSheet: View {
                                 .tint(Theme.fg)
                         }
                     }
+                    #endif
 
                     autoWindSection
                     autoDropSection
@@ -266,8 +268,8 @@ struct SettingsSheet: View {
                         .font(Theme.text(13))
                         .foregroundStyle(Theme.fg2)
                     TextField("https://coffee-hub.xxx.workers.dev", text: $settings.hubURL)
-                        .keyboardType(.URL)
-                        .textInputAutocapitalization(.never)
+                        .erKeyboardURL()
+                        .erNoAutocapitalization()
                         .autocorrectionDisabled()
                         .multilineTextAlignment(.trailing)
                         .font(Theme.text(13))
@@ -280,7 +282,7 @@ struct SettingsSheet: View {
                         .font(Theme.text(13))
                         .foregroundStyle(Theme.fg2)
                     SecureField("HUB_TOKEN（可选）", text: $settings.hubToken)
-                        .textInputAutocapitalization(.never)
+                        .erNoAutocapitalization()
                         .autocorrectionDisabled()
                         .multilineTextAlignment(.trailing)
                         .font(Theme.text(13))

@@ -31,6 +31,13 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
+	<key>UISupportedInterfaceOrientations~ipad</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+		<string>UIInterfaceOrientationPortraitUpsideDown</string>
+		<string>UIInterfaceOrientationLandscapeLeft</string>
+		<string>UIInterfaceOrientationLandscapeRight</string>
+	</array>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>通过低功耗蓝牙连接 E-Meter 烘豆机，读取温度、计时、火力和风力，并在你主动操作或开启曲线跟随、自动风力/排豆时向烘豆机发送控制指令。</string>
 	<key>CFBundleDocumentTypes</key>

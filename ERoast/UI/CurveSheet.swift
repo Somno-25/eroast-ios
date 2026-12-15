@@ -63,7 +63,9 @@ struct CurveSheet: View {
                 showImporter = false
                 central.note("文件选择器被取消")
             })
+            #if os(iOS)
             .ignoresSafeArea()
+            #endif
         }
         .confirmationDialog("删除「\(confirmDelete?.name ?? "")」？", isPresented: Binding(
             get: { confirmDelete != nil },

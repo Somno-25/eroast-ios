@@ -229,15 +229,10 @@ struct CurveEditorView: View {
             }
             .animation(.easeOut(duration: 0.16), value: showReferencePicker)
         }
-        .ignoresSafeArea(.keyboard, edges: .bottom)
+        .erIgnoreKeyboardBottom()
         .tint(Theme.fg)
-        .toolbar {
-            ToolbarItemGroup(placement: .keyboard) {
-                Spacer()
-                Button("完成") {
-                    commitAndDismissKeyboard()
-                }
-            }
+        .erKeyboardDoneToolbar {
+            commitAndDismissKeyboard()
         }
         .onAppear {
             syncNodeInputFields()
@@ -371,6 +366,7 @@ struct CurveEditorView: View {
             }
             .buttonStyle(.plain)
             .disabled(undoStack.isEmpty)
+            .keyboardShortcut("z", modifiers: .command)
 
             Button {
                 commitAndDismissKeyboard()
@@ -416,6 +412,7 @@ struct CurveEditorView: View {
             }
             .buttonStyle(PressFeedback())
             .fixedSize()
+            .keyboardShortcut("s", modifiers: .command)
         }
         .padding(.horizontal, 14)
         .frame(height: isCompactHeight ? 40 : 46)
@@ -1166,9 +1163,7 @@ struct CurveEditorView: View {
                     TextField("分:秒", text: $timeInputText)
                         .focused($focusedField, equals: .nodeTime)
                         .disabled(isStart || sel == nil)
-                        #if os(iOS)
-                        .keyboardType(.numbersAndPunctuation)
-                        #endif
+                        .erKeyboardNumbersAndPunctuation()
                         .submitLabel(.done)
                         .onSubmit { commitAndDismissKeyboard() }
                         .multilineTextAlignment(.center)
@@ -1205,9 +1200,7 @@ struct CurveEditorView: View {
                     TextField("℃", text: $tempInputText)
                         .focused($focusedField, equals: .nodeTemp)
                         .disabled(sel == nil)
-                        #if os(iOS)
-                        .keyboardType(.decimalPad)
-                        #endif
+                        .erKeyboardDecimal()
                         .submitLabel(.done)
                         .onSubmit { commitAndDismissKeyboard() }
                         .multilineTextAlignment(.center)

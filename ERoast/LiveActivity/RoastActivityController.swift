@@ -1,6 +1,9 @@
+#if canImport(ActivityKit) && os(iOS)
 import ActivityKit
+#endif
 import Foundation
 
+#if canImport(ActivityKit) && os(iOS)
 /// 管理烘豆灵动岛与锁屏实时活动的生命周期、更新节流与断连超时收起。
 @MainActor
 final class RoastActivityController {
@@ -255,3 +258,32 @@ final class RoastActivityController {
         reconnectExpiryTask = nil
     }
 }
+#else
+/// macOS 平台空实现：保持与 iOS 端 `ERoastCentral` 调用签名完全一致。
+@MainActor
+final class RoastActivityController {
+    var onDiagnostic: ((String) -> Void)?
+    var isActive: Bool { false }
+    func cleanupStaleOnLaunch() {}
+    func sync(
+        roastID: UUID,
+        title: String,
+        linkState: RoastActivityAttributes.LinkStatus,
+        elapsedSeconds: Int,
+        beanTemp: Double?,
+        targetTemp: Double?,
+        ror: Double?,
+        firePower: Double?,
+        windPower: Double?,
+        pidEnabled: Bool,
+        samples: [RoastSample],
+        events: [RoastEvent],
+        curve: RoastCurve?,
+        finished: Bool,
+        enabled: Bool,
+        force: Bool = false,
+        now: Date = Date()
+    ) {}
+    func endImmediately() {}
+}
+#endif

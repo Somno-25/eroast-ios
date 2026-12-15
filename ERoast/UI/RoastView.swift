@@ -8,6 +8,10 @@ struct RoastView: View {
     @EnvironmentObject var settings: AppSettings
     @Binding var showDevices: Bool
     @Binding var showCurves: Bool
+    /// 宽屏横板模式（iPad 横屏 / macOS 窗口）
+    var isWide: Bool = false
+    /// 宽屏下点击目标曲线直接切到「曲线库」工作区
+    var onOpenCurvesWorkspace: (() -> Void)? = nil
 
     /// 正在输入的火力或风力寄存器地址（共用一个键盘「完成」按钮，避免出现两个）
     @FocusState private var focusedPowerAddress: Int?
@@ -33,6 +37,14 @@ struct RoastView: View {
     }
 
     var body: some View {
+        if isWide {
+            wideBody
+        } else {
+            compactBody
+        }
+    }
+
+    private var compactBody: some View {
         Group {
             if hasChart {
                 // 全屏自适应布局：主温度图自动吃满剩余纵向高度，彻底消除事件栏与底部控制区之间的大片空白
@@ -62,6 +74,240 @@ struct RoastView: View {
                 controlBar
             }
         }
+    }
+
+    // MARK: - iPad / Mac 整屏横板双栏工作台（左全幅双图+事件栏 | 右贴边控台）
+
+    private var wideBody: some View {
+        HStack(spacing: 0) {
+            // 左主画布区
+            VStack(alignment: .leading, spacing: 12) {
+                followBanner
+                if hasChart {
+                    RoastChart(samples: central.samples,
+                               showsTarget: settings.showsTargetLine && central.selectedCurve == nil,
+                               curve: central.selectedCurve,
+                               events: central.events,
+                               height: nil)
+                        .padding(12)
+                        .background(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(Theme.panel)
+                                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Theme.line, lineWidth: 0.5))
+                        )
+                        .layoutPriority(1)
+
+                    RoastLanes(samples: central.samples, xMax: xMax, horizontal: true)
+
+                    if isReady || !central.events.isEmpty {
+                        recordingBar
+                    }
+                } else {
+                    emptyChart
+                        .frame(maxHeight: .infinity)
+                }
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            Rectangle()
+                .fill(Theme.line)
+                .frame(width: 0.5)
+
+            // 右侧全高控制栏（右手区操作绝不遮挡曲线）
+            wideControlRail
+                .frame(width: 312)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .erKeyboardDoneToolbar(visible: focusedPowerAddress != nil) {
+            focusedPowerAddress = nil
+        }
+    }
+
+    private var wideControlRail: some View {
+        let telemetry = telemetry
+        return VStack(alignment: .leading, spacing: 14) {
+            // 顶部大号豆温 + 右侧计时 / PID / RoR
+            HStack(alignment: .bottom, spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("实时豆温")
+                        .font(Theme.text(11))
+                        .foregroundStyle(Theme.fg3)
+                    HStack(alignment: .firstTextBaseline, spacing: 3) {
+                        Text(Format.temp(telemetry?.beanTemp))
+                            .font(Theme.number(48, .light))
+                            .foregroundStyle(Theme.fg)
+                        Text("℃")
+                            .font(Theme.text(15))
+                            .foregroundStyle(Theme.fg3)
+                    }
+                }
+                Spacer(minLength: 6)
+                VStack(alignment: .trailing, spacing: 4) {
+                    Text(central.isRecording ? Format.clock(telemetry?.seconds) : "--:--")
+                        .font(Theme.number(22, .medium))
+                        .foregroundStyle(central.isRecording ? Theme.fg : Theme.fg3)
+                    HStack(spacing: 6) {
+                        if isReady { pidBadge }
+                        Text(rorText)
+                            .font(Theme.number(12, .medium))
+                            .foregroundStyle(Theme.fg2)
+                    }
+                }
+            }
+
+            if !isReady, let error = central.lastError {
+                Text(error)
+                    .font(Theme.text(12))
+                    .foregroundStyle(Theme.fg2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Hairline()
+
+            // 目标曲线 & 目标 RoR 接管卡
+            VStack(alignment: .leading, spacing: 10) {
+                Button {
+                    if let onOpenCurvesWorkspace {
+                        onOpenCurvesWorkspace()
+                    } else {
+                        showCurves = true
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Text(central.followState == .active ? "正在跟随" : "目标曲线")
+                            .font(Theme.text(12))
+                            .foregroundStyle(central.followState == .active ? Theme.accent : Theme.fg3)
+                        Spacer(minLength: 8)
+                        Text(central.selectedCurve?.name ?? "选择 .alog")
+                            .font(Theme.text(12, .medium))
+                            .foregroundStyle(Theme.fg)
+                            .lineLimit(1)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(Theme.fg3)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PressFeedback())
+
+                Hairline()
+
+                HStack(spacing: 6) {
+                    Text("目标 RoR 接管")
+                        .font(Theme.text(12))
+                        .foregroundStyle(central.rorTakeoverActive ? Theme.accent : Theme.fg2)
+                    Spacer(minLength: 4)
+                    Button { central.adjustTargetRoR(by: -0.5) } label: {
+                        Image(systemName: "minus")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(Theme.fg)
+                            .frame(width: 22, height: 22)
+                            .background(Circle().fill(Theme.panel))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!isReady)
+                    Text(String(format: "%.1f", central.targetRoR))
+                        .font(Theme.number(12, .semibold))
+                        .foregroundStyle(Theme.fg)
+                        .frame(width: 34)
+                    Button { central.adjustTargetRoR(by: 0.5) } label: {
+                        Image(systemName: "plus")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(Theme.fg)
+                            .frame(width: 22, height: 22)
+                            .background(Circle().fill(Theme.panel))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!isReady)
+                    Button(central.rorTakeoverActive ? "退出" : "接管") {
+                        if central.rorTakeoverActive {
+                            central.stopRoRTakeover()
+                        } else {
+                            central.startRoRTakeover()
+                        }
+                    }
+                    .font(Theme.text(11, .medium))
+                    .foregroundStyle(central.rorTakeoverActive ? Theme.bg : Theme.fg)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(Capsule().fill(central.rorTakeoverActive ? Theme.fg : Theme.panel))
+                    .buttonStyle(PressFeedback())
+                    .disabled(!isReady)
+                }
+                .opacity(isReady ? 1 : 0.45)
+            }
+            .padding(12)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.fill))
+
+            // 2×2 核心机器控制胶囊
+            let gridColumns = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
+            LazyVGrid(columns: gridColumns, spacing: 10) {
+                CapsuleButton("启动", enabled: isReady, tint: sending("启动烘焙") ? Theme.accent : nil) {
+                    central.startRoasting()
+                }
+                CapsuleButton("投豆", style: .primary, enabled: isReady, tint: sending("投豆") ? Theme.accent : nil) {
+                    central.charge()
+                }
+                CapsuleButton("排豆", enabled: isReady, tint: sending("排豆") ? Theme.accent : nil) {
+                    central.dropBeans()
+                }
+                CapsuleButton("停止", style: .danger, enabled: isReady, tint: sending("停止") ? Theme.accent : nil) {
+                    central.stopRoasting()
+                }
+            }
+
+            // 火力 / 风力独立步进卡
+            VStack(spacing: 10) {
+                widePowerCard("火力", address: RegisterMap.Address.firePower, stepTenths: 50)
+                widePowerCard("风力", address: RegisterMap.Address.windPower, stepTenths: 10)
+            }
+            .opacity(isReady ? 1 : 0.45)
+
+            Spacer(minLength: 4)
+
+            Hairline()
+            feedbackLine
+        }
+        .padding(16)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .background(Theme.panel)
+    }
+
+    private func widePowerCard(_ name: String, address: Int, stepTenths: Int) -> some View {
+        let rawValue = central.commandedValue(at: address)
+        let value = rawValue.map { Double($0) / 10 }
+        let minRaw = (address == RegisterMap.Address.windPower) ? central.effectiveMinWindRaw : 0
+        let canDecrease = isReady && (rawValue.map { $0 > minRaw } ?? false)
+        let canIncrease = isReady && (rawValue.map { $0 < RegisterMap.powerLimit } ?? false)
+        return HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name)
+                    .font(Theme.text(12, .medium))
+                    .foregroundStyle(Theme.fg)
+                if minRaw > 0 {
+                    Text("最低保护 \(String(format: "%.0f", Double(minRaw) / 10))%")
+                        .font(Theme.text(10))
+                        .foregroundStyle(Theme.fg3)
+                } else if address == RegisterMap.Address.firePower && (telemetry?.pidEnabled == true) {
+                    Text("PID 闭环中")
+                        .font(Theme.text(10))
+                        .foregroundStyle(Theme.fg3)
+                }
+            }
+            Spacer(minLength: 6)
+            stepButton("minus", enabled: canDecrease) {
+                central.adjust(address, name: name, byTenths: -stepTenths)
+            }
+            PowerField(address: address, name: name, value: value, focusedAddress: $focusedPowerAddress)
+                .disabled(!isReady)
+            stepButton("plus", enabled: canIncrease) {
+                central.adjust(address, name: name, byTenths: stepTenths)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.fill))
     }
 
     // MARK: - 顶部读数（左大号豆温，右耗时 + PID 胶囊 + 实时 RoR）
@@ -376,15 +622,8 @@ struct RoastView: View {
             }
             feedbackLine
         }
-        .toolbar {
-            ToolbarItemGroup(placement: .keyboard) {
-                if focusedPowerAddress != nil {
-                    Spacer()
-                    Button("完成") {
-                        focusedPowerAddress = nil
-                    }
-                }
-            }
+        .erKeyboardDoneToolbar(visible: focusedPowerAddress != nil) {
+            focusedPowerAddress = nil
         }
         .padding(.horizontal, 16)
         .padding(.top, 8)
@@ -494,7 +733,7 @@ private struct PowerField: View {
 
     var body: some View {
         TextField(placeholder, text: $text)
-            .keyboardType(.decimalPad)
+            .erKeyboardDecimal()
             .focused(focusedAddress, equals: address)
             .multilineTextAlignment(.center)
             .font(Theme.number(13, .medium))

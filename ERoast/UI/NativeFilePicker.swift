@@ -1,6 +1,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+#if os(iOS)
 /// 系统的文件选择器，直接用 UIKit 的写法（与 BeanCard 相同）。
 ///
 /// 不用 SwiftUI 的 `fileImporter`：它在真机上会把 Artisan 的 `.alog` 显示成灰色、选不了。
@@ -45,3 +46,20 @@ struct NativeFilePicker: UIViewControllerRepresentable {
         }
     }
 }
+#elseif os(macOS)
+/// macOS 兼容包装：呈现后立即弹出原生 `NSOpenPanel`，放行 `.alog` 等全部文件类型。
+struct NativeFilePicker: View {
+    var onPick: (Result<URL, Error>) -> Void
+    var onCancel: () -> Void
+
+    var body: some View {
+        Color.clear
+            .frame(width: 1, height: 1)
+            .onAppear {
+                DispatchQueue.main.async {
+                    Platform.pickAlogFile(onPick: onPick, onCancel: onCancel)
+                }
+            }
+    }
+}
+#endif

@@ -199,7 +199,7 @@ private struct DeviceDiagnosticsSection: View {
                         .foregroundStyle(Theme.fg2)
                     Spacer()
                     Button(copied ? "已复制" : "复制") {
-                        UIPasteboard.general.string = lines(diagnostics.notes)
+                        Platform.copyToPasteboard(lines(diagnostics.notes))
                         copied = true
                         Task {
                             try? await Task.sleep(for: .seconds(2))

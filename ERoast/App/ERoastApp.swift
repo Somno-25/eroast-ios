@@ -19,13 +19,40 @@ struct ERoastApp: App {
     }
 
     var body: some Scene {
-        WindowGroup {
+        WindowGroup("烘豆 ERoast") {
             AppRootContainer()
                 .environmentObject(central)
                 .environmentObject(settings)
                 .environmentObject(roasts)
                 .environmentObject(curves)
+                #if os(macOS)
+                .frame(minWidth: 900, minHeight: 580)
+                #endif
         }
+        #if os(macOS)
+        .defaultSize(width: 1180, height: 720)
+        .commands {
+            CommandMenu("工作区") {
+                Button("烘焙工作台") {
+                    NotificationCenter.default.post(name: .eroastSwitchTab, object: RootView.Tab.roast)
+                }
+                .keyboardShortcut("1", modifiers: .command)
+                Button("目标曲线库") {
+                    NotificationCenter.default.post(name: .eroastSwitchTab, object: RootView.Tab.curves)
+                }
+                .keyboardShortcut("2", modifiers: .command)
+                Button("历史记录") {
+                    NotificationCenter.default.post(name: .eroastSwitchTab, object: RootView.Tab.records)
+                }
+                .keyboardShortcut("3", modifiers: .command)
+                Divider()
+                Button("新建曲线（冷机 SOE 模板）") {
+                    OrientationManager.shared.openCurveEditor(session: .from(template: .kenyaSOE))
+                }
+                .keyboardShortcut("n", modifiers: .command)
+            }
+        }
+        #endif
     }
 }
 
