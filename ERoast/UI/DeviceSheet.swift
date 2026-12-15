@@ -1,15 +1,9 @@
 import SwiftUI
 
-/// 设备底部面板：连接状态、附近的设备、断开；用来排查问题的记录默认收起。
+/// 设备连接面板：只聚焦连接状态、断开与附近烘豆机选择；底层通讯与寄存器诊断已独立到「设置 → 连接诊断」。
 struct DeviceSheet: View {
     @EnvironmentObject var central: ERoastCentral
     @Binding var isPresented: Bool
-
-    private static let timeFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "HH:mm:ss"
-        return formatter
-    }()
 
     private var isReady: Bool {
         if case .ready = central.link { return true }
@@ -31,8 +25,6 @@ struct DeviceSheet: View {
                         Hairline()
                         deviceList
                     }
-                    Hairline()
-                    DeviceDiagnosticsSection(diagnostics: central.diagnostics, isReady: isReady)
                 }
                 .padding(.horizontal, 24)
                 .padding(.bottom, 32)
@@ -124,7 +116,7 @@ struct DeviceSheet: View {
             if rememberedDevice == nil, central.devices.isEmpty {
                 Caption(text: central.isScanning
                         ? "正在搜索名字以 E-Meter 开头的设备…"
-                        : "没有找到烘豆机。请确认它已通电，并且没有连着其他手机。")
+                        : "没有找到烘豆机。请确认它已通电，并且没有连着其他设备。")
                     .padding(.vertical, 8)
             }
             Button(central.isScanning ? "停止搜索" : "重新搜索") {
@@ -138,7 +130,7 @@ struct DeviceSheet: View {
             .foregroundStyle(Theme.fg2)
             .buttonStyle(.plain)
             .padding(.vertical, 8)
-            Text("连接过一次之后，app 启动时会自动连接这台烘豆机。")
+            Text("连接过一次之后，app 启动时会自动连接这台烘豆机；如需查看通讯日志请前往「设置 → 连接诊断」。")
                 .font(Theme.text(11))
                 .foregroundStyle(Theme.fg3)
         }
@@ -170,130 +162,5 @@ struct DeviceSheet: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(PressFeedback())
-    }
-
-    // MARK: - 排查问题（独立观察 diagnostics，避免高频日志/寄存器更新拖累主页面）
-}
-
-private struct DeviceDiagnosticsSection: View {
-    @ObservedObject var diagnostics: ERoastDiagnostics
-    let isReady: Bool
-
-    private static let timeFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "HH:mm:ss"
-        return formatter
-    }()
-
-    /// 暂停通讯记录时显示的那一份；nil 表示跟着实时更新
-    @State private var frozenLog: [ERoastCentral.LogEvent]?
-    @State private var copied = false
-
-    /// 平时不占地方，出问题时才展开
-    var body: some View {
-        DisclosureSection("排查问题用的记录") {
-            VStack(alignment: .leading, spacing: 16) {
-                HStack {
-                    Text("操作记录")
-                        .font(Theme.text(12, .medium))
-                        .foregroundStyle(Theme.fg2)
-                    Spacer()
-                    Button(copied ? "已复制" : "复制") {
-                        Platform.copyToPasteboard(lines(diagnostics.notes))
-                        copied = true
-                        Task {
-                            try? await Task.sleep(for: .seconds(2))
-                            copied = false
-                        }
-                    }
-                    .font(Theme.text(12, .medium))
-                    .foregroundStyle(Theme.fg)
-                    .buttonStyle(.plain)
-                    .disabled(diagnostics.notes.isEmpty)
-                }
-                ForEach(diagnostics.notes.prefix(30)) { event in
-                    Text(event.text)
-                        .font(Theme.text(12))
-                        .foregroundStyle(Theme.fg2)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                if diagnostics.notes.isEmpty {
-                    Text("还没有记录")
-                        .font(Theme.text(12))
-                        .foregroundStyle(Theme.fg3)
-                }
-
-                DisclosureSection("通讯记录") {
-                    VStack(alignment: .leading, spacing: 8) {
-                        // 连着烘豆机时每一帧都在往里加，记录会不停往上跳；可以暂停下来慢慢看
-                        Button(frozenLog == nil ? "暂停刷新" : "继续刷新") {
-                            frozenLog = frozenLog == nil ? diagnostics.log : nil
-                        }
-                        .font(Theme.text(12, .medium))
-                        .foregroundStyle(Theme.fg)
-                        .buttonStyle(.plain)
-                        let events = frozenLog ?? diagnostics.log
-                        ForEach(events.prefix(40)) { event in
-                            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                                Text(Self.timeFormatter.string(from: event.time))
-                                    .foregroundStyle(Theme.fg3)
-                                Text(event.text)
-                                    .foregroundStyle(Theme.fg2)
-                            }
-                            .font(Theme.number(11))
-                        }
-                        if events.isEmpty {
-                            Text("还没有通讯记录")
-                                .font(Theme.text(12))
-                                .foregroundStyle(Theme.fg3)
-                        }
-                    }
-                }
-
-                if isReady {
-                    DisclosureSection("寄存器 R0–R29") {
-                        registerGrid
-                    }
-                }
-                Text("通讯 · 发送 \(diagnostics.stats.sent)  接收 \(diagnostics.stats.received)  超时 \(diagnostics.stats.timeouts)  异常 \(diagnostics.stats.badFrames)")
-                    .font(Theme.text(12))
-                    .foregroundStyle(Theme.fg3)
-            }
-        }
-    }
-
-    private func lines(_ events: [ERoastCentral.LogEvent]) -> String {
-        events.reversed()
-            .map { "\(Self.timeFormatter.string(from: $0.time))  \($0.text)" }
-            .joined(separator: "\n")
-    }
-
-    private var registerGrid: some View {
-        let count = RegisterMap.registerCount
-        let rows = stride(from: 0, to: count, by: 2).map { $0 }
-        return VStack(spacing: 0) {
-            ForEach(rows, id: \.self) { base in
-                HStack(spacing: 16) {
-                    registerCell(base)
-                    registerCell(base + 1)
-                }
-                if base + 2 < count {
-                    Hairline()
-                }
-            }
-        }
-    }
-
-    private func registerCell(_ address: Int) -> some View {
-        HStack {
-            Text("R\(address)")
-                .font(Theme.text(12))
-                .foregroundStyle(Theme.fg2)
-            Spacer()
-            Text(diagnostics.registers[address].map { String($0) } ?? "--")
-                .font(Theme.number(12, .medium))
-                .foregroundStyle(Theme.fg)
-        }
-        .padding(.vertical, 7)
     }
 }

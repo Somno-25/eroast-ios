@@ -11,6 +11,7 @@ struct RootView: View {
     @State private var showDevices = false
     @State private var showSettings = false
     @State private var showCurves = false
+    @State private var showDiagnostics = false
     @State private var importError: String?
     @State private var isDropTargeted = false
     #if os(macOS)
@@ -81,9 +82,13 @@ struct RootView: View {
         }
         .sheet(isPresented: $showSettings) {
             SettingsSheet(isPresented: $showSettings) {
-                showDevices = true
+                showDiagnostics = true
             }
             .erSheetChrome()
+        }
+        .sheet(isPresented: $showDiagnostics) {
+            DiagnosticsSheet(isPresented: $showDiagnostics)
+                .erSheetChrome()
         }
         .sheet(isPresented: $showCurves) {
             CurveSheet(isPresented: $showCurves) { session in

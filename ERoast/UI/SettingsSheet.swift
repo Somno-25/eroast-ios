@@ -75,7 +75,7 @@ struct SettingsSheet: View {
                             isPresented = false
                             openDiagnostics()
                         } label: {
-                            SettingRow(title: "连接诊断", subtitle: "通讯记录、连接到了哪一步") {
+                            SettingRow(title: "连接诊断", subtitle: "连接健康度、事件日志与诊断报告") {
                                 Image(systemName: "chevron.right")
                                     .font(.system(size: 12, weight: .medium))
                                     .foregroundStyle(Theme.fg3)
@@ -416,10 +416,8 @@ struct SettingsSheet: View {
     }
 
     private var versionString: String {
-        let info = Bundle.main.infoDictionary
-        let version = info?["CFBundleShortVersionString"] as? String ?? "--"
-        let build = info?["CFBundleVersion"] as? String ?? "--"
-        return "v\(version)（build \(build)）"
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "--"
+        return "v\(version)"
     }
 
     #if os(macOS)

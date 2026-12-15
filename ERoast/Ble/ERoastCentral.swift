@@ -93,6 +93,7 @@ final class ERoastDiagnostics: ObservableObject {
     @Published var log: [ERoastCentral.LogEvent] = []
     @Published var notes: [ERoastCentral.LogEvent] = []
     @Published var registers: [Int: UInt16] = [:]
+    @Published var channelSummary: String = ""
 }
 
 /// 烘豆机的蓝牙连接：扫描、连接、轮询寄存器，以及控制指令和曲线跟随。
@@ -182,7 +183,10 @@ final class ERoastCentral: NSObject, ObservableObject {
     private var central: CBCentralManager?
     private var peripheral: CBPeripheral?
     private var writeChar: CBCharacteristic?
+    private var alternateWriteChar: CBCharacteristic?
     private var notifyChar: CBCharacteristic?
+    private var notifyChars: [CBCharacteristic] = []
+    private var didAttemptNotifyRecovery = false
     private var parser = ModbusStreamParser()
     private var recording = RoastRecordingState()
     private var automation = RoastAutomation()
@@ -268,8 +272,7 @@ final class ERoastCentral: NSObject, ObservableObject {
         liveActivity.cleanupStaleOnLaunch()
         central = CBCentralManager(delegate: self, queue: .main)
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "--"
-        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "--"
-        appendLog("烘豆 \(version)（build \(build)）启动")
+        appendLog("烘豆 v\(version) 启动")
         importCurvesFromDocuments()
         // 上次选中的曲线还在的话，继续显示它
         if selectedCurve == nil,
@@ -456,12 +459,23 @@ final class ERoastCentral: NSObject, ObservableObject {
         reconnectTask = nil
         stopPolling()
         let toCancel = target ?? peripheral
+        if let toCancel {
+            // 断开前主动关闭通知订阅，防止 macOS bluetoothd 缓存陈旧的 CCCD 状态导致下次重连收不到回包
+            for ch in notifyChars where ch.isNotifying {
+                toCancel.setNotifyValue(false, for: ch)
+            }
+        }
         peripheral = nil
         if let toCancel {
             central?.cancelPeripheralConnection(toCancel)
         }
         writeChar = nil
+        alternateWriteChar = nil
         notifyChar = nil
+        notifyChars.removeAll()
+        diagnostics.channelSummary = ""
+        lastDataAt = nil
+        didAttemptNotifyRecovery = false
         registers.removeAll()
         diagnostics.registers.removeAll()
         telemetry = nil
@@ -1249,9 +1263,13 @@ final class ERoastCentral: NSObject, ObservableObject {
     private func startPolling() {
         stopPolling()
         needsConfigRefresh = true
+        didAttemptNotifyRecovery = false
+        lastDataAt = nil
         let connectedAt = Date()
         pollTask = Task { @MainActor [weak self] in
             guard let self else { return }
+            // 给 BLE-UART 模块留 150 ms 完成 CCCD 通知就绪，避免首帧读包被丢弃
+            try? await Task.sleep(for: .milliseconds(150))
             var cycle = 0
             while !Task.isCancelled {
                 // 静态配置寄存器（R16–R29）只在刚连上、刚改完参数、手动刷新或每 10 轮读一次，
@@ -1282,13 +1300,40 @@ final class ERoastCentral: NSObject, ObservableObject {
                 cycle += 1
             }
         }
-        // 心跳检测（与官方 app 一致）：每 5 秒检查一次，超过 20 秒没有收到任何通知就断开并按设置重连
+        // 心跳检测 + macOS 通知通道自愈：
+        // - 连上 4 秒仍 0 回包时自动重刷全部通知 CCCD（false→true）并切换备用写特征（如 FFF1↔FFF3）；
+        // - 超过 20 秒没有收到任何通知则断开并按设置重连。
         heartbeatTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(5))
+                try? await Task.sleep(for: .seconds(2))
                 guard !Task.isCancelled, let self, case .ready = self.link else { return }
+                let now = Date()
+                if self.lastDataAt == nil,
+                   !self.didAttemptNotifyRecovery,
+                   now.timeIntervalSince(connectedAt) >= 4,
+                   let peripheral = self.peripheral {
+                    self.didAttemptNotifyRecovery = true
+                    self.appendLog("4 秒未收到回包，重刷通知订阅并尝试备用写通道")
+                    for ch in self.notifyChars {
+                        peripheral.setNotifyValue(false, for: ch)
+                    }
+                    if let alt = self.alternateWriteChar {
+                        let prev = self.writeChar
+                        self.writeChar = alt
+                        self.alternateWriteChar = prev
+                        let notifyNames = self.notifyChars.map(\.uuid.uuidString).joined(separator: ", ")
+                        self.diagnostics.channelSummary = "写 \(alt.uuid.uuidString) · 收 \(notifyNames)"
+                        self.appendLog("切换写特征为 \(alt.uuid.uuidString)")
+                    }
+                    try? await Task.sleep(for: .milliseconds(150))
+                    guard !Task.isCancelled, self.peripheral?.identifier == peripheral.identifier else { return }
+                    for ch in self.notifyChars {
+                        peripheral.setNotifyValue(true, for: ch)
+                    }
+                    continue
+                }
                 let latest = self.lastDataAt ?? connectedAt
-                if Date().timeIntervalSince(latest) >= 20, let peripheral = self.peripheral {
+                if now.timeIntervalSince(latest) >= 20, let peripheral = self.peripheral {
                     self.appendLog("超过 20 秒没有收到烘豆机数据，断开连接")
                     self.central?.cancelPeripheralConnection(peripheral)
                     self.handleDisconnect(peripheral, error: ClientError.timeout)
@@ -1819,22 +1864,42 @@ final class ERoastCentral: NSObject, ObservableObject {
                 if characteristic.properties.contains(.indicate) { props.append("indicate") }
                 return "\(characteristic.uuid.uuidString)[\(props.joined(separator: ","))]"
             }.joined(separator: ", "))
-        let writable = characteristics.first { $0.properties.contains(.write) }
-            ?? characteristics.first { $0.properties.contains(.writeWithoutResponse) }
-        let notifiable = characteristics.first { $0.properties.contains(.notify) || $0.properties.contains(.indicate) }
-        guard let writable, let notifiable else {
+        let writables = characteristics.filter {
+            $0.properties.contains(.write) || $0.properties.contains(.writeWithoutResponse)
+        }
+        let writable = writables.first { $0.properties.contains(.write) } ?? writables.first
+        let altWritable = writables.first { $0.uuid != writable?.uuid }
+        let notifiables = characteristics.filter {
+            $0.properties.contains(.notify) || $0.properties.contains(.indicate)
+        }
+        guard let writable, let primaryNotify = notifiables.first else {
             fail("没有找到可读写的数据通道（服务 \(service.uuid.uuidString)）")
             return
         }
         writeChar = writable
-        notifyChar = notifiable
+        alternateWriteChar = altWritable
+        notifyChar = primaryNotify
+        notifyChars = notifiables
         stage = .enablingNotifications
-        appendLog("写特征 \(writable.uuid.uuidString)，通知特征 \(notifiable.uuid.uuidString)")
-        peripheral?.setNotifyValue(true, for: notifiable)
+        let notifyNames = notifiables.map(\.uuid.uuidString).joined(separator: ", ")
+        diagnostics.channelSummary = "写 \(writable.uuid.uuidString) · 收 \(notifyNames)"
+        appendLog("写特征 \(writable.uuid.uuidString)，通知特征 \(notifyNames)")
+        // 同时订阅服务内全部通知特征（如 FFF1 与 FFF2），防止不同系统/固件把回包发在副通知通道
+        for ch in notifiables {
+            peripheral?.setNotifyValue(true, for: ch)
+        }
     }
 
     private func handleNotificationState(_ characteristic: CBCharacteristic, error: Error?) {
-        guard characteristic == notifyChar else { return }
+        guard notifyChars.contains(where: { $0.uuid == characteristic.uuid }) else { return }
+        // 已进入 ready 状态后的自愈重订阅回调不再重复初始化轮询
+        if case .ready = link {
+            if let error {
+                appendLog("通知重订阅返回异常（\(characteristic.uuid.uuidString)）：\(error.localizedDescription)")
+            }
+            return
+        }
+        guard characteristic.uuid == notifyChar?.uuid else { return }
         if let error {
             fail("开启数据通知失败：\(error.localizedDescription)")
             return
@@ -1848,6 +1913,7 @@ final class ERoastCentral: NSObject, ObservableObject {
         discoveryTask?.cancel()
         discoveryTask = nil
         reconnectAttempts = 0
+        lastError = nil
         currentOffset = settings.temperatureOffset
         registers.removeAll()
         diagnostics.registers.removeAll()

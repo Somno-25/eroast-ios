@@ -158,7 +158,7 @@ final class MacUpdater: ObservableObject {
                     sizeBytes: asset.size
                 ))
             } else if !silentIfUpToDate {
-                state = .upToDate("当前已是最新版本（\(currentVersion) · build \(currentBuild)）")
+                state = .upToDate("当前已是最新版本（v\(currentVersion)）")
             }
         } catch {
             if !silentIfUpToDate {
