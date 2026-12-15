@@ -14,6 +14,9 @@ struct SettingsSheet: View {
     @State private var paramsMessage: String?
     @State private var hubTestMessage: String?
     @State private var hubTesting = false
+    #if os(macOS)
+    @ObservedObject private var updater = MacUpdater.shared
+    #endif
 
     private var isReady: Bool {
         if case .ready = central.link { return true }
@@ -82,6 +85,9 @@ struct SettingsSheet: View {
                     }
 
                     about
+                    #if os(macOS)
+                    macUpdateSection
+                    #endif
                 }
                 .padding(.horizontal, 24)
                 .padding(.bottom, 32)
@@ -413,6 +419,89 @@ struct SettingsSheet: View {
         let info = Bundle.main.infoDictionary
         let version = info?["CFBundleShortVersionString"] as? String ?? "--"
         let build = info?["CFBundleVersion"] as? String ?? "--"
-        return "\(version)（build \(build)）"
+        return "v\(version)（build \(build)）"
     }
+
+    #if os(macOS)
+    private var macUpdateSection: some View {
+        group("软件更新") {
+            VStack(alignment: .leading, spacing: 10) {
+                switch updater.state {
+                case .idle:
+                    Caption(text: "自动对接 GitHub Releases 检查 macOS 最新版，支持一键下载替换并重启。")
+                case .checking:
+                    HStack(spacing: 8) {
+                        ProgressView().scaleEffect(0.65).frame(width: 14, height: 14)
+                        Text("正在检查新版本…")
+                            .font(Theme.text(12))
+                            .foregroundStyle(Theme.fg2)
+                    }
+                case .upToDate(let message):
+                    Text(message)
+                        .font(Theme.text(12))
+                        .foregroundStyle(Theme.fg2)
+                case .available(let info):
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 6) {
+                            Text("发现新版本 \(info.tag)")
+                                .font(Theme.text(13, .semibold))
+                                .foregroundStyle(Theme.accent)
+                            if info.sizeBytes > 0 {
+                                Text(String(format: "%.1f MB", Double(info.sizeBytes) / 1_048_576.0))
+                                    .font(Theme.number(11))
+                                    .foregroundStyle(Theme.fg3)
+                            }
+                        }
+                        if !info.notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            Text(info.notes)
+                                .font(Theme.text(12))
+                                .foregroundStyle(Theme.fg2)
+                                .lineLimit(5)
+                        }
+                    }
+                case .downloading(let info):
+                    HStack(spacing: 8) {
+                        ProgressView().scaleEffect(0.65).frame(width: 14, height: 14)
+                        Text("正在下载 \(info.tag)…")
+                            .font(Theme.text(12))
+                            .foregroundStyle(Theme.fg2)
+                    }
+                case .installing:
+                    HStack(spacing: 8) {
+                        ProgressView().scaleEffect(0.65).frame(width: 14, height: 14)
+                        Text("正在解压替换并重启应用…")
+                            .font(Theme.text(12))
+                            .foregroundStyle(Theme.fg2)
+                    }
+                case .failed(let message):
+                    Text(message)
+                        .font(Theme.text(12))
+                        .foregroundStyle(Theme.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                HStack(spacing: 10) {
+                    if case .available(let info) = updater.state {
+                        CapsuleButton("立即下载并更新", style: .primary, enabled: !central.isRecording) {
+                            Task { await updater.downloadAndInstall(info) }
+                        }
+                    }
+                    let busy: Bool = {
+                        switch updater.state {
+                        case .checking, .downloading, .installing: return true
+                        default: return false
+                        }
+                    }()
+                    CapsuleButton(busy ? "处理中…" : "检查更新", enabled: !busy) {
+                        Task { await updater.checkForUpdates(silentIfUpToDate: false) }
+                    }
+                }
+                if central.isRecording, updater.availableRelease != nil {
+                    Caption(text: "正在烘焙记录中，请等本锅出豆后再执行重启更新。")
+                }
+            }
+            .padding(.top, 6)
+        }
+    }
+    #endif
 }

@@ -1014,6 +1014,41 @@ final class ERoastCentral: NSObject, ObservableObject {
         if isRecording { updateLiveActivity(force: true) }
     }
 
+    /// 双向切换 PID：
+    /// - 当前开启时：退出曲线跟随 / 目标 RoR 接管并写入 R15=0；
+    /// - 当前关闭时：若已选目标曲线且当前计时仍在曲线时长内，打开 PID（R15=1）并从当前秒无缝续接跟随；否则直接打开机器 PID。
+    func togglePID() {
+        guard Demo.screen == nil, case .ready = link else { return }
+        let isOn = (telemetry?.pidEnabled == true) || followState == .active || rorTakeoverActive
+        if isOn {
+            if followState == .active {
+                stopFollowing()
+            } else if rorTakeoverActive {
+                stopRoRTakeover()
+            } else {
+                appendLog("手动关闭 PID")
+                sendControl(.pidOff)
+                if isRecording { updateLiveActivity(force: true) }
+            }
+            return
+        }
+
+        let currentSecond = telemetry?.seconds ?? 0
+        if let curve = selectedCurve, let target = curve.target(at: currentSecond) {
+            followCurveID = curve.id
+            followState = .active
+            consecutiveWriteFailures = 0
+            appendLog(String(format: "重新开启 PID 并续接跟随「%@」（%d 秒 → %.1f ℃）", curve.name, currentSecond, target))
+            sendControl(.pidOn)
+            sendControl(.targetTemperature(Int((target * 10).rounded())))
+            if isRecording { updateLiveActivity(force: true) }
+        } else {
+            appendLog("手动开启 PID")
+            sendControl(.pidOn)
+            if isRecording { updateLiveActivity(force: true) }
+        }
+    }
+
     // MARK: - 目标 RoR 接管控制
 
     /// 开启目标 RoR 接管：关闭曲线跟随、打开 PID，按当前豆温 + 目标 RoR 每秒推算 R9 目标温度。

@@ -366,30 +366,25 @@ struct RoastView: View {
         return String(format: "%+.1f ℃/min", ror)
     }
 
-    /// PID 状态胶囊：曲线跟随时点一下即可关闭 PID、切回手动控制
-    @ViewBuilder
+    /// PID 状态胶囊按钮：点一下关闭 PID（退出跟随/RoR 接管），再点一下可重新开启 PID（已选曲线时自动续接跟随）
     private var pidBadge: some View {
         let isOn = telemetry?.pidEnabled == true || central.followState == .active || central.rorTakeoverActive
-        if central.followState == .active {
-            Button {
-                central.stopFollowing()
-            } label: {
-                Text("PID 开")
-                    .font(Theme.text(10, .semibold))
-                    .foregroundStyle(Theme.bg)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2.5)
-                    .background(Capsule().fill(Theme.fg))
-            }
-            .buttonStyle(PressFeedback())
-        } else {
+        return Button {
+            central.togglePID()
+        } label: {
             Text(isOn ? "PID 开" : "PID 关")
-                .font(Theme.text(10, .medium))
-                .foregroundStyle(isOn ? Theme.fg : Theme.fg3)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 2.5)
-                .background(Capsule().fill(Theme.fill))
+                .font(Theme.text(10, isOn ? .semibold : .medium))
+                .foregroundStyle(isOn ? Theme.bg : Theme.fg2)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(
+                    Capsule()
+                        .fill(isOn ? Theme.fg : Theme.fill)
+                        .overlay(Capsule().stroke(isOn ? Color.clear : Theme.line2, lineWidth: 0.5))
+                )
         }
+        .buttonStyle(PressFeedback())
+        .fixedSize()
     }
 
     // MARK: - 曲线跟随异常/结束提示

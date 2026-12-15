@@ -32,6 +32,11 @@ struct ERoastApp: App {
         #if os(macOS)
         .defaultSize(width: 1180, height: 720)
         .commands {
+            CommandGroup(after: .appInfo) {
+                Button("检查更新…") {
+                    NotificationCenter.default.post(name: .eroastCheckUpdate, object: nil)
+                }
+            }
             CommandMenu("工作区") {
                 Button("烘焙工作台") {
                     NotificationCenter.default.post(name: .eroastSwitchTab, object: RootView.Tab.roast)

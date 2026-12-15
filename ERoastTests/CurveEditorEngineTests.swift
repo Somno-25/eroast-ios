@@ -145,4 +145,11 @@ final class CurveEditorEngineTests: XCTestCase {
         XCTAssertEqual(CurveEditorEngine.parseTemperatureInput("350") ?? -1, CurveEditorEngine.editorMaxTemperature, accuracy: 0.01)
         XCTAssertNil(CurveEditorEngine.parseTemperatureInput(""))
     }
+
+    func testAppVersionComparatorOrdersSemanticAndBuildNumbers() {
+        XCTAssertTrue(AppVersionComparator.isRemoteNewer(remoteTag: "v0.9.1", currentVersion: "0.9.0", currentBuild: "96"))
+        XCTAssertFalse(AppVersionComparator.isRemoteNewer(remoteTag: "v0.9.1", currentVersion: "0.9.1", currentBuild: "97"))
+        XCTAssertTrue(AppVersionComparator.isRemoteNewer(remoteTag: "v0.9.1.98", currentVersion: "0.9.1", currentBuild: "97"))
+        XCTAssertFalse(AppVersionComparator.isRemoteNewer(remoteTag: "v0.8.5.95", currentVersion: "0.9.0", currentBuild: "96"))
+    }
 }

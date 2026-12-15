@@ -19,8 +19,10 @@ function gh(args) {
 
 function parseVersion(release) {
   const match = (release.tag_name || '').match(/(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?$/);
-  if (!match) return { version: release.tag_name || release.name || '0.0.0', build: '0' };
-  return { version: `${match[1]}.${match[2]}.${match[3]}`, build: match[4] || '0' };
+  if (!match) return { version: release.tag_name || release.name || '0.0.0', build: '1' };
+  const bodyBuild = (release.body || '').match(/构建号[：:]\s*`?(\d+)`?/);
+  const build = match[4] || (bodyBuild ? bodyBuild[1] : '1');
+  return { version: `${match[1]}.${match[2]}.${match[3]}`, build };
 }
 
 const releases = JSON.parse(gh(['api', `repos/${repo}/releases?per_page=30`]))

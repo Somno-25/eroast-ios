@@ -25,27 +25,27 @@ function run(cmd, opts = {}) {
   return execSync(cmd, { cwd: repoDir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...opts }).trim();
 }
 
-// 1. 读取版本号
+// 1. 读取标准 SemVer 版本号（MARKETING_VERSION）与构建号（CURRENT_PROJECT_VERSION）
 const projectYml = fs.readFileSync(path.join(repoDir, 'project.yml'), 'utf8');
 const verMatch = projectYml.match(/MARKETING_VERSION:\s*["']?([^"'\s]+)["']?/);
 if (!verMatch) throw new Error('无法从 project.yml 读取 MARKETING_VERSION');
 const version = verMatch[1];
 
-// 2. 计算下一个构建号（取最新 Release tag 的最后一段数字 + 1）
-let nextBuild = 1;
-try {
-  const tagsRaw = run(`gh release list -R ${repoSlug} -L 20 --json tagName`);
-  const tags = JSON.parse(tagsRaw).map((r) => r.tagName);
-  for (const t of tags) {
-    const m = t.match(/\.(\d+)$/);
-    if (m) nextBuild = Math.max(nextBuild, Number(m[1]) + 1);
-  }
-} catch (e) {
-  console.warn('读取已有 Release 失败，使用默认 build=1:', e.message);
-}
-const tag = `v${version}.${nextBuild}`;
+const buildMatch = projectYml.match(/CURRENT_PROJECT_VERSION:\s*["']?(\d+)["']?/);
+const buildNumber = buildMatch ? Number(buildMatch[1]) : 1;
+
+// 2. 规范三段式 Tag（v<MAJOR>.<MINOR>.<PATCH>），防止重复发布同一版本
+const tag = `v${version}`;
 const ipaName = `ERoast-${tag}-unsigned.ipa`;
-console.log(`=== 准备本地发布 ${tag} (${ipaName}) ===`);
+if (!dryRun) {
+  try {
+    run(`gh release view ${tag} -R ${repoSlug} --json tagName`);
+    throw new Error(`Release ${tag} 已存在，请先在 project.yml 中递增 MARKETING_VERSION 与 CURRENT_PROJECT_VERSION`);
+  } catch (e) {
+    if (e.message.includes('已存在')) throw e;
+  }
+}
+console.log(`=== 准备本地发布 ${tag} (build ${buildNumber}, ${ipaName}) ===`);
 
 // 3. 在 WSL 中编译 Release-iphoneos 并打包 IPA
 const wslRepoPath = '/mnt/' + repoDir[0].toLowerCase() + repoDir.slice(2).replace(/\\/g, '/');
@@ -72,7 +72,7 @@ START=$(date +%s)
   -derivedDataPath build-rel \\
   CODE_SIGNING_ALLOWED=NO \\
   MARKETING_VERSION="${version}" \\
-  CURRENT_PROJECT_VERSION="${nextBuild}" \\
+  CURRENT_PROJECT_VERSION="${buildNumber}" \\
   build > /tmp/eroast-release.log 2>&1
 APP="build-rel/Build/Products/Release-iphoneos/ERoast.app"
 test -d "$APP"
@@ -103,9 +103,9 @@ if (dryRun) {
 
 // 4. 创建 GitHub Release 并上传 IPA
 const body = [
-  `**烘豆 ERoast 未签名 IPA**（本地 WSL Release 编译，用 Sideloadly / 自签源安装）。`,
-  `- 版本：\`${version}\` · 构建号：\`${nextBuild}\``,
-  `- 架构：arm64，iOS 17+`,
+  `**烘豆 ERoast 未签名 IPA**（本地 WSL Release 编译，用 Sideloadly / 自签源安装；iPhone / iPad Universal 通用包）。`,
+  `- 版本：\`${version}\` · 构建号：\`${buildNumber}\``,
+  `- 架构：arm64，iOS / iPadOS 17+`,
   customNotes ? `- 更新：${customNotes}` : '',
 ].filter(Boolean).join('\n');
 
@@ -113,7 +113,7 @@ console.log(`→ 正在上传 ${ipaName} 到 GitHub Release (${tag})…`);
 execFileSync('gh', [
   'release', 'create', tag, ipaPath,
   '-R', repoSlug,
-  '--title', `烘豆 ${version} (build ${nextBuild})`,
+  '--title', `烘豆 ${tag}`,
   '--notes', body,
 ], { cwd: repoDir, stdio: 'inherit' });
 

@@ -79,11 +79,11 @@ https://raw.githubusercontent.com/Somno-25/eroast-ios/source/source.json
 
 ### 方式二：手动安装未签名 IPA（iPhone / iPad）
 
-在 [Releases](https://github.com/Somno-25/eroast-ios/releases) 下载 `ERoast-v<版本>.<构建号>-unsigned.ipa`，用 Sideloadly、轻松签、全能签或 Feather 等工具签名安装（iOS / iPadOS 17.0+，Universal 通用包）。
+在 [Releases](https://github.com/Somno-25/eroast-ios/releases) 下载 `ERoast-v<版本>-unsigned.ipa`，用 Sideloadly、轻松签、全能签或 Feather 等工具签名安装（iOS / iPadOS 17.0+，Universal 通用包）。
 
 ### 方式三：macOS 原生版（Apple Silicon）
 
-在 [Releases](https://github.com/Somno-25/eroast-ios/releases) 下载 `ERoast-v<版本>.<构建号>-macOS-arm64.zip`，解压后拖入「应用程序」即可运行（macOS 14.0+；首次打开如遇未公证提示，在「系统设置 → 隐私与安全性」点「仍要打开」或在终端执行 `xattr -cr /Applications/ERoast.app`）。
+在 [Releases](https://github.com/Somno-25/eroast-ios/releases) 下载 `ERoast-v<版本>-macOS-arm64.zip`，解压后拖入「应用程序」即可运行（macOS 14.0+；后续支持在应用内「设置 → 软件更新」或菜单栏一键检查并自动更新；首次打开如遇未公证提示，在「系统设置 → 隐私与安全性」点「仍要打开」或在终端执行 `xattr -cr /Applications/ERoast.app`）。
 
 > [!TIP]
 > 灵动岛与锁屏实时活动由内嵌的 `ERoastWidget.appex` 提供（不依赖 App Group 权限）。使用自签工具重签时，请勿勾选「移除扩展 / Remove Extensions」。

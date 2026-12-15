@@ -24,11 +24,13 @@ jobs:
         id: ver
         run: |
           V=$(grep -m1 'MARKETING_VERSION' project.yml | sed 's/.*MARKETING_VERSION:[[:space:]]*//' | tr -d '"' | tr -d ' ')
+          B=$(grep -m1 'CURRENT_PROJECT_VERSION' project.yml | sed 's/.*CURRENT_PROJECT_VERSION:[[:space:]]*//' | tr -d '"' | tr -d ' ')
           if [ -z "$V" ]; then echo "读不到 MARKETING_VERSION"; exit 1; fi
+          if [ -z "$B" ]; then B="${{ github.run_number }}"; fi
           echo "version=$V" >> "$GITHUB_OUTPUT"
-          echo "build=${{ github.run_number }}" >> "$GITHUB_OUTPUT"
-          echo "tag=v$V.${{ github.run_number }}" >> "$GITHUB_OUTPUT"
-          echo "版本 v$V · build ${{ github.run_number }}"
+          echo "build=$B" >> "$GITHUB_OUTPUT"
+          echo "tag=v$V" >> "$GITHUB_OUTPUT"
+          echo "版本 v$V · build $B"
 
       - name: 检查 Xcode 与 iOS SDK
         id: sdk
@@ -160,7 +162,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.ver.outputs.tag }}
-          name: 烘豆 ${{ steps.ver.outputs.version }} (build ${{ steps.ver.outputs.build }})
+          name: 烘豆 ${{ steps.ver.outputs.tag }}
           files: "*.ipa"
           fail_on_unmatched_files: true
           body: |

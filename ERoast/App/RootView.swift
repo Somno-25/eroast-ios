@@ -13,6 +13,9 @@ struct RootView: View {
     @State private var showCurves = false
     @State private var importError: String?
     @State private var isDropTargeted = false
+    #if os(macOS)
+    @ObservedObject private var macUpdater = MacUpdater.shared
+    #endif
 
     enum Tab {
         case roast
@@ -98,6 +101,12 @@ struct RootView: View {
                 withAnimation(.easeInOut(duration: 0.18)) { tab = target }
             }
         }
+        #if os(macOS)
+        .onReceive(NotificationCenter.default.publisher(for: .eroastCheckUpdate)) { _ in
+            showSettings = true
+            Task { await macUpdater.checkForUpdates(silentIfUpToDate: false) }
+        }
+        #endif
         .onChange(of: scenePhase) { _, phase in
             // 切到后台时先把记录存一份，免得进程被结束后数据丢失
             if phase == .background { central.persistDraft() }
@@ -130,6 +139,9 @@ struct RootView: View {
         }
         .task {
             central.start()
+            #if os(macOS)
+            macUpdater.autoCheckOnLaunchIfNeeded()
+            #endif
             // 演示模式：启动后直接打开要截图的面板
             if let screen = Demo.screen {
                 try? await Task.sleep(for: .milliseconds(700))
@@ -215,6 +227,25 @@ struct RootView: View {
                 Spacer(minLength: 8)
             }
 
+            #if os(macOS)
+            if let release = macUpdater.availableRelease {
+                Button {
+                    showSettings = true
+                } label: {
+                    HStack(spacing: 5) {
+                        Circle().fill(Theme.accent).frame(width: 6, height: 6)
+                        Text("更新 \(release.tag)")
+                            .font(Theme.text(12, .medium))
+                            .foregroundStyle(Theme.fg)
+                    }
+                    .padding(.horizontal, 11)
+                    .frame(height: 30)
+                    .background(Capsule().fill(Theme.fill))
+                }
+                .buttonStyle(.plain)
+            }
+            #endif
+
             IconButton(systemName: "gearshape") {
                 showSettings = true
             }
@@ -295,4 +326,5 @@ struct RootView: View {
 
 extension Notification.Name {
     static let eroastSwitchTab = Notification.Name("com.somno25.eroast.switchTab")
+    static let eroastCheckUpdate = Notification.Name("com.somno25.eroast.checkUpdate")
 }
