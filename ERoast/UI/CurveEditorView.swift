@@ -446,19 +446,22 @@ struct CurveEditorView: View {
                     } label: {
                         HStack(spacing: 4) {
                             Rectangle()
-                                .stroke(style: StrokeStyle(lineWidth: 1.2, dash: [3, 2]))
+                                .stroke(style: StrokeStyle(lineWidth: 1.4, dash: [3, 2]))
                                 .foregroundStyle(showGhost ? Theme.fg2 : Theme.fg3)
                                 .frame(width: 11, height: 1)
                             Text("参考:\(ghostName ?? "原曲线")")
                                 .font(Theme.text(11))
                                 .foregroundStyle(showGhost ? Theme.fg2 : Theme.fg3)
                                 .lineLimit(1)
+                                .truncationMode(.tail)
                         }
+                        .frame(maxWidth: 120, alignment: .leading)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 2)
                         .background(Capsule().fill(showGhost ? Theme.fill : Color.clear))
                     }
                     .buttonStyle(.plain)
+                    .layoutPriority(0)
                 }
 
                 Button {
@@ -476,6 +479,7 @@ struct CurveEditorView: View {
                 }
                 .buttonStyle(.plain)
                 .fixedSize()
+                .layoutPriority(1)
 
                 Spacer(minLength: 6)
 
@@ -483,7 +487,8 @@ struct CurveEditorView: View {
                     .font(Theme.number(11, .medium))
                     .foregroundStyle(Theme.fg2)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.85)
+                    .fixedSize()
+                    .layoutPriority(2)
             }
             .padding(.horizontal, 4)
 
@@ -531,7 +536,7 @@ struct CurveEditorView: View {
 
     private func temperatureChart(temps: [Double], metrics: CurveEditorEngine.Metrics) -> some View {
         let displayMain = downsampledCurve(temps, step: 2)
-        let displayGhost = showGhost ? downsampledCurve(ghostTemperatures ?? [], step: 3) : []
+        let displayGhost = showGhost ? downsampledCurve(ghostTemperatures ?? [], step: 2) : []
         let pts = sortedPoints
 
         return Chart {
@@ -545,21 +550,10 @@ struct CurveEditorView: View {
                 .foregroundStyle(Theme.red.opacity(0.08))
             }
 
-            ForEach(displayGhost, id: \.second) { pt in
-                LineMark(
-                    x: .value("时间", Double(pt.second)),
-                    y: .value("温度", pt.temp),
-                    series: .value("系列", "参考")
-                )
-                .foregroundStyle(Theme.fg3.opacity(0.55))
-                .lineStyle(StrokeStyle(lineWidth: 1.3, dash: [4, 4]))
-            }
-
             ForEach(displayMain, id: \.second) { pt in
                 LineMark(
                     x: .value("时间", Double(pt.second)),
-                    y: .value("温度", pt.temp),
-                    series: .value("系列", "目标")
+                    y: .value("温度", pt.temp)
                 )
                 .foregroundStyle(Theme.accent)
                 .lineStyle(StrokeStyle(lineWidth: 2.3))
@@ -604,6 +598,37 @@ struct CurveEditorView: View {
                 if let anchor = proxy.plotFrame {
                     let plotRect = geo[anchor]
                     ZStack(alignment: .topLeading) {
+                        // 用原生 Path 直接按 ChartProxy 坐标绘制参考幽灵虚线，彻底规避 iOS 26 Swift Charts 动态双系列丢渲染
+                        if displayGhost.count >= 2 {
+                            Path { path in
+                                var started = false
+                                for pt in displayGhost {
+                                    if let pos = proxy.position(for: (x: Double(pt.second), y: pt.temp)) {
+                                        let cgPt = CGPoint(x: plotRect.minX + pos.x, y: plotRect.minY + pos.y)
+                                        if !started {
+                                            path.move(to: cgPt)
+                                            started = true
+                                        } else {
+                                            path.addLine(to: cgPt)
+                                        }
+                                    }
+                                }
+                            }
+                            .stroke(Theme.fg2.opacity(0.78), style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round, dash: [5, 4]))
+                            .clipShape(Rectangle().path(in: plotRect))
+                            .allowsHitTesting(false)
+
+                            if let lastGhost = displayGhost.last,
+                               let pos = proxy.position(for: (x: Double(lastGhost.second), y: lastGhost.temp)) {
+                                Circle()
+                                    .stroke(Theme.fg2.opacity(0.85), lineWidth: 1.5)
+                                    .background(Circle().fill(Theme.panel))
+                                    .frame(width: 6, height: 6)
+                                    .position(x: plotRect.minX + pos.x, y: plotRect.minY + pos.y)
+                                    .allowsHitTesting(false)
+                            }
+                        }
+
                         ForEach(pts) { pt in
                             if let pos = proxy.position(for: (x: Double(pt.second), y: pt.temperature)) {
                                 let cx = plotRect.minX + pos.x
