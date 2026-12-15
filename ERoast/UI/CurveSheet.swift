@@ -173,6 +173,9 @@ struct CurveSheet: View {
                         .frame(height: 44)
                         .background(Capsule().fill(Theme.fg))
                 }
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
                 CapsuleButton("导入 .alog") {
                     showImporter = true
                 }

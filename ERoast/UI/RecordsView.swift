@@ -2,19 +2,14 @@ import Charts
 import SwiftUI
 
 /// 「记录」页：烘过的每一锅，点进去看曲线、统计，可以编辑、导出和生成曲线。
-/// 宽屏（iPad / Mac）自动切换为左搜索清单 + 右实时复盘分栏。
+/// 刻意不订阅高频蓝牙 `ERoastCentral`，仅在动作闭包里调用 `ERoastCentral.shared`，避免列表与复盘面板每秒被重绘闪回顶部。
 struct RecordsView: View {
-    @EnvironmentObject var central: ERoastCentral
     @EnvironmentObject var roasts: RoastStore
     var isWide: Bool = false
 
     @State private var path: [UUID] = []
     @State private var selectedID: UUID?
     @State private var searchText = ""
-
-    private var isFollowing: Bool {
-        central.followState == .active
-    }
 
     private var filteredRoasts: [RoastRecord] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -128,7 +123,7 @@ struct RecordsView: View {
                                 .buttonStyle(.plain)
                                 .contextMenu {
                                     Button("删除这一锅", role: .destructive) {
-                                        central.noteRecordDeleted(record.id)
+                                        ERoastCentral.shared.noteRecordDeleted(record.id)
                                         roasts.remove(record)
                                     }
                                 }
@@ -186,7 +181,7 @@ struct RecordsView: View {
                 let snapshot = filteredRoasts
                 let removed = offsets.compactMap { $0 < snapshot.count ? snapshot[$0] : nil }
                 for record in removed {
-                    central.noteRecordDeleted(record.id)
+                    ERoastCentral.shared.noteRecordDeleted(record.id)
                     roasts.remove(record)
                 }
             }
@@ -246,9 +241,8 @@ struct RecordsView: View {
     }
 }
 
-/// 一锅的详情
+/// 一锅的详情（不订阅 `ERoastCentral` 高频遥测，编辑信息、补标事件与选择对照曲线绝不被蓝牙轮询打断）
 struct RoastDetailView: View {
-    @EnvironmentObject var central: ERoastCentral
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var roasts: RoastStore
     @EnvironmentObject var curves: CurveStore
@@ -261,6 +255,9 @@ struct RoastDetailView: View {
     @State private var record: RoastRecord?
     @State private var exportURLs: [ExportFormat: URL] = [:]
     @State private var confirmDelete = false
+    @State private var showComparisonPicker = false
+    @State private var comparisonSnapshotCurves: [RoastCurve] = []
+    @State private var comparisonSnapshotRoasts: [RoastRecord] = []
     @State private var curveMessage: String?
     @State private var saveTask: Task<Void, Never>?
     @State private var syncMessage: String?
@@ -280,7 +277,8 @@ struct RoastDetailView: View {
     private static let editableEventKinds: [RoastEventKind] = [.drying, .firstCrack, .firstCrackEnd, .secondCrack, .drop]
 
     private var isLiveActiveRecord: Bool {
-        central.isRecording && central.liveRecord.id == recordID
+        let central = ERoastCentral.shared
+        return central.isRecording && central.liveRecord.id == recordID
     }
 
     var body: some View {
@@ -311,13 +309,24 @@ struct RoastDetailView: View {
                 let target = record
                 if !embeddedInSplit { dismiss() }
                 if let target {
-                    central.noteRecordDeleted(target.id)
+                    ERoastCentral.shared.noteRecordDeleted(target.id)
                     // 等导航栈开始弹出后再从列表移除，避免详情页与列表同时刷新引发闪退
                     DispatchQueue.main.async {
                         roasts.remove(target)
                     }
                 }
             }
+        }
+        .sheet(isPresented: $showComparisonPicker) {
+            ComparisonPickerSheet(
+                curves: comparisonSnapshotCurves,
+                roasts: comparisonSnapshotRoasts,
+                selectedName: comparisonCurve?.name,
+                isPresented: $showComparisonPicker
+            ) { picked in
+                comparisonCurve = picked
+            }
+            .erSheetChrome()
         }
         .task {
             guard record == nil else { return }
@@ -433,39 +442,22 @@ struct RoastDetailView: View {
     // MARK: - 复盘曲线叠加对照与事件补标
 
     private func comparisonToolbar(for record: RoastRecord) -> some View {
-        let otherRoasts = roasts.roasts.filter { $0.id != record.id && $0.samples.count >= 2 }
-        return HStack(spacing: 8) {
+        HStack(spacing: 8) {
             Text("叠加对照")
                 .font(Theme.text(11))
                 .foregroundStyle(Theme.fg3)
-            Menu {
-                Button("关闭对照") { comparisonCurve = nil }
-                if !curves.curves.isEmpty {
-                    Section("目标曲线库") {
-                        ForEach(curves.curves.prefix(12)) { curve in
-                            Button(curve.name) { comparisonCurve = curve }
-                        }
-                    }
-                }
-                if !otherRoasts.isEmpty {
-                    Section("历史记录对比") {
-                        ForEach(otherRoasts.prefix(12)) { past in
-                            let label = past.beanName.isEmpty ? Format.dateTime(past.startedAt) : "\(past.beanName)（\(Format.day(past.startedAt))）"
-                            Button(label) {
-                                var converted = RoastCurve.from(record: past)
-                                converted.name = label
-                                comparisonCurve = converted
-                            }
-                        }
-                    }
-                }
+            Button {
+                // 打开前先定格静态快照，防止弹窗滚动期间底层列表更新导致闪回顶部
+                comparisonSnapshotCurves = curves.curves
+                comparisonSnapshotRoasts = roasts.roasts.filter { $0.id != record.id && $0.samples.count >= 2 }
+                showComparisonPicker = true
             } label: {
                 HStack(spacing: 5) {
                     Text(comparisonCurve?.name ?? "选择曲线或历史锅次")
                         .font(Theme.text(12, .medium))
                         .foregroundStyle(comparisonCurve != nil ? Theme.accent : Theme.fg2)
                         .lineLimit(1)
-                    Image(systemName: "chevron.up.chevron.down")
+                    Image(systemName: "chevron.right")
                         .font(.system(size: 9, weight: .semibold))
                         .foregroundStyle(Theme.fg3)
                 }
@@ -473,6 +465,7 @@ struct RoastDetailView: View {
                 .padding(.vertical, 5)
                 .background(Capsule().fill(Theme.fill))
             }
+            .buttonStyle(.plain)
             if comparisonCurve != nil {
                 Button {
                     comparisonCurve = nil
@@ -852,7 +845,7 @@ struct RoastDetailView: View {
             HStack(spacing: 10) {
                 CapsuleButton("抽点编辑成曲线", style: .primary, enabled: record.samples.count >= 2) {
                     OrientationManager.shared.openCurveEditor(session: .from(record: record), onSaved: { saved in
-                        if central.followState == .active {
+                        if ERoastCentral.shared.followState == .active {
                             curveMessage = "已保存曲线「\(saved.name)」（正在跟随当前曲线，未自动切换）。"
                         } else {
                             curveMessage = "已保存并选为当前目标曲线「\(saved.name)」。"
@@ -861,6 +854,7 @@ struct RoastDetailView: View {
                 }
                 CapsuleButton("直接生成曲线", style: .secondary, enabled: record.samples.count >= 2) {
                     let created = curves.add(from: record)
+                    let central = ERoastCentral.shared
                     if central.followState == .active {
                         curveMessage = "已保存曲线「\(created.name)」（正在跟随当前曲线，未自动切换）。"
                     } else {
@@ -876,5 +870,203 @@ struct RoastDetailView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
+    }
+}
+
+/// 独立隔离的复盘对照选择器：接收静态快照、不订阅任何高频状态，滚动列表绝不闪回顶部。
+private struct ComparisonPickerSheet: View {
+    let curves: [RoastCurve]
+    let roasts: [RoastRecord]
+    let selectedName: String?
+    @Binding var isPresented: Bool
+    let onSelect: (RoastCurve?) -> Void
+
+    @State private var tab: PickerTab = .curves
+    @State private var query = ""
+
+    private enum PickerTab: String, CaseIterable {
+        case curves = "目标曲线"
+        case roasts = "历史记录"
+    }
+
+    private var filteredCurves: [RoastCurve] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return curves }
+        return curves.filter {
+            $0.name.localizedCaseInsensitiveContains(q) || $0.beanName.localizedCaseInsensitiveContains(q)
+        }
+    }
+
+    private var filteredRoasts: [RoastRecord] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return roasts }
+        return roasts.filter {
+            $0.beanName.localizedCaseInsensitiveContains(q) || $0.note.localizedCaseInsensitiveContains(q)
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            SheetHeader(title: "选择对照曲线") { isPresented = false }
+
+            VStack(spacing: 10) {
+                HStack(spacing: 4) {
+                    ForEach(PickerTab.allCases, id: \.self) { item in
+                        let active = tab == item
+                        Button {
+                            tab = item
+                        } label: {
+                            Text(item.rawValue)
+                                .font(Theme.text(12, active ? .semibold : .medium))
+                                .foregroundStyle(active ? Theme.bg : Theme.fg2)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 30)
+                                .background(Capsule().fill(active ? Theme.fg : Color.clear))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(3)
+                .background(Capsule().fill(Theme.fill))
+
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.fg3)
+                    TextField("按名称或备注筛选…", text: $query)
+                        .font(Theme.text(12))
+                        .foregroundStyle(Theme.fg)
+                        .textFieldStyle(.plain)
+                    if !query.isEmpty {
+                        Button { query = "" } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 12))
+                                .foregroundStyle(Theme.fg3)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(Capsule().fill(Theme.fill))
+            }
+            .padding(.horizontal, 20)
+            .padding(.bottom, 12)
+
+            Hairline()
+
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    if selectedName != nil {
+                        Button {
+                            onSelect(nil)
+                            isPresented = false
+                        } label: {
+                            HStack {
+                                Text("关闭当前对照")
+                                    .font(Theme.text(13, .medium))
+                                    .foregroundStyle(Theme.red)
+                                Spacer()
+                                Image(systemName: "xmark.circle")
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(Theme.red)
+                            }
+                            .padding(.horizontal, 20)
+                            .padding(.vertical, 12)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        Hairline().padding(.leading, 20)
+                    }
+
+                    switch tab {
+                    case .curves:
+                        if filteredCurves.isEmpty {
+                            emptyHint(curves.isEmpty ? "曲线库里还没有目标曲线" : "没有匹配的目标曲线")
+                        } else {
+                            ForEach(filteredCurves) { curve in
+                                pickerRow(
+                                    title: curve.name,
+                                    subtitle: "\(Format.clock(curve.durationSeconds)) · \(curve.beanName.isEmpty ? "\(curve.temperatures.count) 点" : curve.beanName)",
+                                    selected: selectedName == curve.name
+                                ) {
+                                    onSelect(curve)
+                                    isPresented = false
+                                }
+                                Hairline().padding(.leading, 20)
+                            }
+                        }
+                    case .roasts:
+                        if filteredRoasts.isEmpty {
+                            emptyHint(roasts.isEmpty ? "没有其他可对比的历史记录" : "没有匹配的历史记录")
+                        } else {
+                            ForEach(filteredRoasts) { past in
+                                let label = past.beanName.isEmpty
+                                    ? Format.dateTime(past.startedAt)
+                                    : "\(past.beanName)（\(Format.day(past.startedAt))）"
+                                let sub = [
+                                    Format.clock(past.durationSeconds),
+                                    past.dropTemperature.map { "出豆 \(Format.temp($0))℃" },
+                                    past.developmentPercent.map { String(format: "DTR %.1f%%", $0) },
+                                ].compactMap { $0 }.joined(separator: " · ")
+                                pickerRow(
+                                    title: label,
+                                    subtitle: sub,
+                                    selected: selectedName == label
+                                ) {
+                                    var converted = RoastCurve.from(record: past)
+                                    converted.name = label
+                                    onSelect(converted)
+                                    isPresented = false
+                                }
+                                Hairline().padding(.leading, 20)
+                            }
+                        }
+                    }
+                }
+                .padding(.bottom, 24)
+            }
+        }
+        .background(Theme.bg.ignoresSafeArea())
+        .onAppear {
+            if curves.isEmpty && !roasts.isEmpty {
+                tab = .roasts
+            }
+        }
+    }
+
+    private func pickerRow(title: String, subtitle: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title)
+                        .font(Theme.text(14, .medium))
+                        .foregroundStyle(selected ? Theme.accent : Theme.fg)
+                        .lineLimit(1)
+                    Text(subtitle)
+                        .font(Theme.number(12))
+                        .foregroundStyle(Theme.fg3)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                if selected {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Theme.accent)
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 12)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func emptyHint(_ text: String) -> some View {
+        Text(text)
+            .font(Theme.text(13))
+            .foregroundStyle(Theme.fg3)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 44)
     }
 }

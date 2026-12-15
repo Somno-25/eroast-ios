@@ -139,7 +139,9 @@ struct CurvesWorkspaceView: View {
                         .frame(height: 36)
                         .background(Capsule().fill(Theme.fg))
                 }
+                .menuStyle(.button)
                 .buttonStyle(.plain)
+                .menuIndicator(.hidden)
 
                 Button {
                     triggerImport()
