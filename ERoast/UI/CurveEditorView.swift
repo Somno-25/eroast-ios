@@ -1,8 +1,31 @@
 import Charts
 import SwiftUI
+import UniformTypeIdentifiers
 #if os(iOS)
 import UIKit
 #endif
+
+private extension UTType {
+    static let eroastAlog = UTType(exportedAs: "com.somno25.alog", conformingTo: .json)
+}
+
+/// 按需懒生成 `.alog` 分享项：仅在用户点击「导出」触发系统分享时才序列化与写临时文件，编辑拖拽期间零磁盘 I/O。
+private struct LazyAlogExport: Transferable {
+    let filename: String
+    let curve: RoastCurve
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(exportedContentType: .eroastAlog) { item in
+            let data = try AlogWriter.data(for: item.curve)
+            let dir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("ERoastExport-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let url = dir.appendingPathComponent(item.filename)
+            try data.write(to: url, options: .atomic)
+            return SentTransferredFile(url)
+        }
+    }
+}
 
 /// 打开横屏曲线编辑器的会话参数（新建模板 / 编辑已有曲线 / 从历史记录抽点微调）。
 struct CurveEditorSession: Identifiable {
@@ -112,9 +135,26 @@ struct CurveEditorView: View {
     @State private var confirmDiscard = false
     @State private var confirmSaveCopy = false
     @State private var toastMessage: String?
-    @State private var exportURL: URL?
+    @State private var snapshot: EditorSnapshot
 
     @FocusState private var focusedField: EditorField?
+
+    /// 缓存一次规范化 + PCHIP 采样 + 15s OLS RoR + 预测指标，避免单次 `body` 渲染重复重算 10+ 次。
+    private struct EditorSnapshot {
+        let sortedPoints: [RoastCurve.ControlPoint]
+        let sampledTemps: [Double]
+        let predictedRoR: [(second: Int, ror: Double)]
+        let metrics: CurveEditorEngine.Metrics
+
+        static func compute(points: [RoastCurve.ControlPoint],
+                            interpolation: RoastCurve.Interpolation) -> EditorSnapshot {
+            let sorted = CurveEditorEngine.normalized(points)
+            let temps = CurveEditorEngine.sample(controlPoints: sorted, interpolation: interpolation)
+            let ror = CurveEditorEngine.predictedRoR(from: temps)
+            let metrics = CurveEditorEngine.metrics(controlPoints: sorted, temperatures: temps, ror: ror)
+            return EditorSnapshot(sortedPoints: sorted, sampledTemps: temps, predictedRoR: ror, metrics: metrics)
+        }
+    }
 
     private enum RailTab {
         case tune
@@ -149,24 +189,30 @@ struct CurveEditorView: View {
         _selectedID = State(initialValue: preferred?.id)
         _ghostName = State(initialValue: session.ghostName)
         _ghostTemperatures = State(initialValue: session.ghostTemperatures)
+        _snapshot = State(initialValue: EditorSnapshot.compute(points: normalized, interpolation: session.initialInterpolation))
     }
 
-    // MARK: - 派生采样与统计
+    // MARK: - 派生采样与统计（O(1) 读取缓存快照）
 
-    private var sortedPoints: [RoastCurve.ControlPoint] {
-        CurveEditorEngine.normalized(points)
+    private var sortedPoints: [RoastCurve.ControlPoint] { snapshot.sortedPoints }
+    private var sampledTemps: [Double] { snapshot.sampledTemps }
+    private var predictedRoR: [(second: Int, ror: Double)] { snapshot.predictedRoR }
+    private var metrics: CurveEditorEngine.Metrics { snapshot.metrics }
+
+    private func refreshSnapshot() {
+        snapshot = EditorSnapshot.compute(points: points, interpolation: interpolation)
     }
 
-    private var sampledTemps: [Double] {
-        CurveEditorEngine.sample(controlPoints: sortedPoints, interpolation: interpolation)
-    }
-
-    private var predictedRoR: [(second: Int, ror: Double)] {
-        CurveEditorEngine.predictedRoR(from: sampledTemps)
-    }
-
-    private var metrics: CurveEditorEngine.Metrics {
-        CurveEditorEngine.metrics(controlPoints: sortedPoints, temperatures: sampledTemps, ror: predictedRoR)
+    private var lazyExportItem: LazyAlogExport {
+        let curve = buildCurrentCurve(asCopy: false)
+        let rawName = curve.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let invalidChars = CharacterSet(charactersIn: "/\\:*?\"<>|\r\n")
+        let cleaned = rawName
+            .components(separatedBy: invalidChars)
+            .joined(separator: "-")
+            .trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+        let filename = "\(cleaned.isEmpty ? "目标曲线" : cleaned).alog"
+        return LazyAlogExport(filename: filename, curve: curve)
     }
 
     private var xMax: Int {
@@ -244,7 +290,6 @@ struct CurveEditorView: View {
         }
         .onAppear {
             syncNodeInputFields()
-            refreshExportURL()
         }
         .onChange(of: selectedID) { _, _ in
             syncNodeInputFields()
@@ -391,18 +436,17 @@ struct CurveEditorView: View {
             }
             .buttonStyle(.plain)
 
-            if let exportURL {
-                ShareLink(item: exportURL) {
-                    Text("导出")
-                        .font(Theme.text(12, .medium))
-                        .foregroundStyle(Theme.fg)
-                        .padding(.horizontal, 12)
-                        .frame(height: 28)
-                        .background(Capsule().fill(Theme.fill))
-                }
-                .buttonStyle(.plain)
-                .fixedSize()
+            let exportItem = lazyExportItem
+            ShareLink(item: exportItem, preview: SharePreview(exportItem.filename)) {
+                Text("导出")
+                    .font(Theme.text(12, .medium))
+                    .foregroundStyle(Theme.fg)
+                    .padding(.horizontal, 12)
+                    .frame(height: 28)
+                    .background(Capsule().fill(Theme.fill))
             }
+            .buttonStyle(.plain)
+            .fixedSize()
 
             Button {
                 commitAndDismissKeyboard()
@@ -473,7 +517,7 @@ struct CurveEditorView: View {
                     commitAndDismissKeyboard()
                     interpolation = (interpolation == .monotoneCubic) ? .linear : .monotoneCubic
                     hasChanges = true
-                    refreshExportURL()
+                    refreshSnapshot()
                 } label: {
                     Text(interpolation.label)
                         .font(Theme.text(11, .medium))
@@ -688,7 +732,6 @@ struct CurveEditorView: View {
                                     .onEnded { _ in
                                         if draggingID != nil {
                                             draggingID = nil
-                                            refreshExportURL()
                                         }
                                     }
                             )
@@ -741,9 +784,11 @@ struct CurveEditorView: View {
         }
 
         if let idx = points.firstIndex(where: { $0.id == activeID }) {
+            guard points[idx].second != snappedSec || abs(points[idx].temperature - snappedTemp) >= 0.05 else { return }
             points[idx].second = snappedSec
             points[idx].temperature = snappedTemp
             hasChanges = true
+            refreshSnapshot()
             syncNodeInputFields()
         }
     }
@@ -758,8 +803,8 @@ struct CurveEditorView: View {
         points.append(created)
         selectedID = created.id
         hasChanges = true
+        refreshSnapshot()
         syncNodeInputFields()
-        refreshExportURL()
         showToast("已添加节点 \(Format.clock(sec)) · \(Format.temp(temp))℃")
     }
 
@@ -1019,8 +1064,8 @@ struct CurveEditorView: View {
                                     points = tpl.controlPoints
                                     selectedID = points.first(where: { $0.markerLabel == "一爆" })?.id ?? points.last?.id
                                     hasChanges = true
+                                    refreshSnapshot()
                                     syncNodeInputFields()
-                                    refreshExportURL()
                                     showReferencePicker = false
                                     showToast("已载入模板：\(tpl.title)")
                                 }
@@ -1166,8 +1211,6 @@ struct CurveEditorView: View {
                     RepeatableStepButton(symbol: "minus", enabled: !isStart) { isFirst in
                         if focusedField != nil { commitAndDismissKeyboard() }
                         adjustSelected(deltaSec: -5, deltaTemp: 0, recordUndo: isFirst)
-                    } onRelease: {
-                        refreshExportURL()
                     }
                     TextField("分:秒", text: $timeInputText)
                         .textFieldStyle(.plain)
@@ -1187,8 +1230,6 @@ struct CurveEditorView: View {
                     RepeatableStepButton(symbol: "plus", enabled: !isStart) { isFirst in
                         if focusedField != nil { commitAndDismissKeyboard() }
                         adjustSelected(deltaSec: 5, deltaTemp: 0, recordUndo: isFirst)
-                    } onRelease: {
-                        refreshExportURL()
                     }
                 }
                 .padding(.horizontal, 10)
@@ -1204,8 +1245,6 @@ struct CurveEditorView: View {
                     RepeatableStepButton(symbol: "minus", enabled: sel != nil) { isFirst in
                         if focusedField != nil { commitAndDismissKeyboard() }
                         adjustSelected(deltaSec: 0, deltaTemp: -0.5, recordUndo: isFirst)
-                    } onRelease: {
-                        refreshExportURL()
                     }
                     TextField("℃", text: $tempInputText)
                         .textFieldStyle(.plain)
@@ -1225,8 +1264,6 @@ struct CurveEditorView: View {
                     RepeatableStepButton(symbol: "plus", enabled: sel != nil) { isFirst in
                         if focusedField != nil { commitAndDismissKeyboard() }
                         adjustSelected(deltaSec: 0, deltaTemp: 0.5, recordUndo: isFirst)
-                    } onRelease: {
-                        refreshExportURL()
                     }
                 }
                 .padding(.horizontal, 10)
@@ -1373,7 +1410,7 @@ struct CurveEditorView: View {
         pushUndo()
         points[rawIdx].second = clamped
         hasChanges = true
-        refreshExportURL()
+        refreshSnapshot()
     }
 
     private func commitTempInput() {
@@ -1385,7 +1422,7 @@ struct CurveEditorView: View {
         pushUndo()
         points[rawIdx].temperature = parsed
         hasChanges = true
-        refreshExportURL()
+        refreshSnapshot()
     }
 
     // MARK: - 编辑动作
@@ -1398,20 +1435,20 @@ struct CurveEditorView: View {
     private func undo() {
         guard let previous = undoStack.popLast() else { return }
         points = previous
+        refreshSnapshot()
         if !points.contains(where: { $0.id == selectedID }) {
             selectedID = sortedPoints.last?.id
         }
         hasChanges = true
         syncNodeInputFields()
-        refreshExportURL()
     }
 
     private func applyTransform(_ transform: ([RoastCurve.ControlPoint]) -> [RoastCurve.ControlPoint]) {
         pushUndo()
         points = transform(points)
+        refreshSnapshot()
         hasChanges = true
         syncNodeInputFields()
-        refreshExportURL()
     }
 
     private func adjustSelected(deltaSec: Int, deltaTemp: Double, recordUndo: Bool = true) {
@@ -1436,6 +1473,7 @@ struct CurveEditorView: View {
         if recordUndo { pushUndo() }
         points[rawIdx].second = nextSec
         points[rawIdx].temperature = nextTemp
+        refreshSnapshot()
         hasChanges = true
         syncNodeInputFields()
     }
@@ -1450,8 +1488,8 @@ struct CurveEditorView: View {
             }
         }
         points[rawIdx].markerLabel = label
+        refreshSnapshot()
         hasChanges = true
-        refreshExportURL()
     }
 
     private func deleteSelected() {
@@ -1459,10 +1497,10 @@ struct CurveEditorView: View {
         guard let sel = selectedPoint, sel.second != 0, sorted.count > 2 else { return }
         pushUndo()
         points.removeAll { $0.id == sel.id }
+        refreshSnapshot()
         selectedID = sortedPoints.last?.id
         hasChanges = true
         syncNodeInputFields()
-        refreshExportURL()
     }
 
     private func insertMidpointNode() {
@@ -1494,10 +1532,10 @@ struct CurveEditorView: View {
         pushUndo()
         let created = RoastCurve.ControlPoint(second: midSec, temperature: ((temp * 2).rounded() / 2))
         points.append(created)
+        refreshSnapshot()
         selectedID = created.id
         hasChanges = true
         syncNodeInputFields()
-        refreshExportURL()
         showToast("已插入节点 \(Format.clock(midSec))")
     }
 
@@ -1523,11 +1561,6 @@ struct CurveEditorView: View {
         }
         onSaved?(built)
         closeEditor()
-    }
-
-    private func refreshExportURL() {
-        let preview = buildCurrentCurve(asCopy: false)
-        exportURL = try? curves.exportURL(for: preview)
     }
 
     private func showToast(_ text: String) {

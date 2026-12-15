@@ -73,7 +73,13 @@ final class AppSettings: ObservableObject {
         didSet { defaults.set(hubURL, forKey: Key.hubURL) }
     }
     @Published var hubToken: String {
-        didSet { defaults.set(hubToken, forKey: Key.hubToken) }
+        didSet {
+            KeychainStore.write(hubToken, account: Key.hubToken)
+            // 清理早期版本明文写入 UserDefaults 的旧口令
+            if defaults.object(forKey: Key.hubToken) != nil {
+                defaults.removeObject(forKey: Key.hubToken)
+            }
+        }
     }
     @Published var hubAutoSync: Bool {
         didSet { defaults.set(hubAutoSync, forKey: Key.hubAutoSync) }
@@ -117,7 +123,20 @@ final class AppSettings: ObservableObject {
         autoDropSeconds = defaults.object(forKey: Key.autoDropSeconds) as? Int ?? 0
         autoDropTemp = defaults.object(forKey: Key.autoDropTemp) as? Double ?? 210
         hubURL = defaults.string(forKey: Key.hubURL) ?? ""
-        hubToken = defaults.string(forKey: Key.hubToken) ?? ""
+        if let storedToken = KeychainStore.read(account: Key.hubToken) {
+            hubToken = storedToken
+            if defaults.object(forKey: Key.hubToken) != nil {
+                defaults.removeObject(forKey: Key.hubToken)
+            }
+        } else if let legacyToken = defaults.string(forKey: Key.hubToken), !legacyToken.isEmpty {
+            // 无缝迁移老版本存于 UserDefaults 的明文口令至 Keychain
+            hubToken = legacyToken
+            if KeychainStore.write(legacyToken, account: Key.hubToken) {
+                defaults.removeObject(forKey: Key.hubToken)
+            }
+        } else {
+            hubToken = ""
+        }
         hubAutoSync = defaults.object(forKey: Key.hubAutoSync) as? Bool ?? true
         liveActivityEnabled = defaults.object(forKey: Key.liveActivityEnabled) as? Bool ?? true
     }

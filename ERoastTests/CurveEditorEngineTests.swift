@@ -152,4 +152,32 @@ final class CurveEditorEngineTests: XCTestCase {
         XCTAssertTrue(AppVersionComparator.isRemoteNewer(remoteTag: "v0.9.1.98", currentVersion: "0.9.1", currentBuild: "97"))
         XCTAssertFalse(AppVersionComparator.isRemoteNewer(remoteTag: "v0.8.5.95", currentVersion: "0.9.0", currentBuild: "96"))
     }
+
+    func testStretchDevelopmentNearMaxDurationPreservesTailNodesAndMarkers() {
+        let points: [RoastCurve.ControlPoint] = [
+            .init(second: 0, temperature: 160),
+            .init(second: 1740, temperature: 195, markerLabel: "一爆"),
+            .init(second: 1770, temperature: 205, markerLabel: "一爆末"),
+            .init(second: 1790, temperature: 215, markerLabel: "出豆"),
+        ]
+        let stretched = CurveEditorEngine.stretchDevelopment(points, deltaSeconds: 60)
+        // 所有尾节点必须保持严格递增且不撞秒被合并，标记完整保留
+        XCTAssertEqual(stretched.count, 4)
+        XCTAssertEqual(stretched[2].markerLabel, "一爆末")
+        XCTAssertEqual(stretched[3].markerLabel, "出豆")
+        XCTAssertLessThan(stretched[2].second, stretched[3].second)
+        XCTAssertEqual(stretched[3].second, CurveEditorEngine.maxDurationSeconds)
+    }
+
+    func testNormalizedPreservesEarlierMarkerLabelOnSameSecondCollision() {
+        let points: [RoastCurve.ControlPoint] = [
+            .init(second: 0, temperature: 150),
+            .init(second: 480, temperature: 195, markerLabel: "一爆"),
+            .init(second: 480, temperature: 196, markerLabel: nil),
+        ]
+        let normalized = CurveEditorEngine.normalized(points)
+        XCTAssertEqual(normalized.count, 2)
+        XCTAssertEqual(normalized[1].temperature, 196, accuracy: 0.01)
+        XCTAssertEqual(normalized[1].markerLabel, "一爆")
+    }
 }

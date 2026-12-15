@@ -2,9 +2,10 @@ import Foundation
 
 /// 把烘豆记录同步到自建的 Cloudflare Coffee Hub（供 Gemini 等通过 MCP 联合分析）。
 enum HubSync {
-    enum SyncError: LocalizedError {
+    enum SyncError: LocalizedError, Equatable {
         case notConfigured
         case invalidURL
+        case insecureHTTP
         case unauthorized
         case server(Int, String)
 
@@ -12,13 +13,14 @@ enum HubSync {
             switch self {
             case .notConfigured: return "请先在「设置 → AI 数据联动」里填写 Hub 地址"
             case .invalidURL: return "Hub 地址格式不正确"
+            case .insecureHTTP: return "携带访问口令时必须使用 HTTPS 加密地址（仅本机或局域网调试允许 HTTP）"
             case .unauthorized: return "Token 校验失败（401），请核对设置里的口令"
             case .server(let code, let text): return "服务器返回 \(code)\(text.isEmpty ? "" : "：\(text)")"
             }
         }
     }
 
-    private static func normalizedBase(_ raw: String) -> String {
+    static func normalizedBase(_ raw: String) -> String {
         var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         while trimmed.hasSuffix("/") { trimmed.removeLast() }
         if !trimmed.isEmpty, !trimmed.hasPrefix("http://"), !trimmed.hasPrefix("https://") {
@@ -27,10 +29,48 @@ enum HubSync {
         return trimmed
     }
 
-    static func testConnection(baseURL: String, token: String) async throws {
+    /// 校验并构造目标接口 URL：携带访问口令时拒绝向公网明文 HTTP 发送 Bearer Token。
+    static func endpointURL(baseURL: String, path: String, token: String) throws -> URL {
         let base = normalizedBase(baseURL)
         guard !base.isEmpty else { throw SyncError.notConfigured }
-        guard let url = URL(string: "\(base)/api/roasts?limit=1") else { throw SyncError.invalidURL }
+        guard let url = URL(string: "\(base)\(path)"),
+              let scheme = url.scheme?.lowercased(),
+              (scheme == "https" || scheme == "http"),
+              let host = url.host?.lowercased(), !host.isEmpty else {
+            throw SyncError.invalidURL
+        }
+        let hasToken = !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if hasToken, scheme == "http", !isLocalOrPrivateHost(host) {
+            throw SyncError.insecureHTTP
+        }
+        return url
+    }
+
+    private static func isLocalOrPrivateHost(_ host: String) -> Bool {
+        if host == "localhost" || host == "127.0.0.1" || host == "::1" || host.hasSuffix(".local") {
+            return true
+        }
+        if host.hasPrefix("10.") || host.hasPrefix("192.168.") {
+            return true
+        }
+        if host.hasPrefix("172.") {
+            let parts = host.split(separator: ".")
+            if parts.count >= 2, let second = Int(parts[1]), (16...31).contains(second) {
+                return true
+            }
+        }
+        return false
+    }
+
+    static func parseISO8601Date(_ raw: String) -> Date? {
+        let withFrac = ISO8601DateFormatter()
+        withFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = withFrac.date(from: raw) { return date }
+        return ISO8601DateFormatter().date(from: raw)
+    }
+
+    static func testConnection(baseURL: String, token: String) async throws {
+        let url = try endpointURL(baseURL: baseURL, path: "/api/roasts?limit=1", token: token)
         var request = URLRequest(url: url)
         request.timeoutInterval = 12
         let trimmedToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -47,9 +87,7 @@ enum HubSync {
     }
 
     static func upload(_ record: RoastRecord, baseURL: String, token: String) async throws {
-        let base = normalizedBase(baseURL)
-        guard !base.isEmpty else { throw SyncError.notConfigured }
-        guard let url = URL(string: "\(base)/api/roasts") else { throw SyncError.invalidURL }
+        let url = try endpointURL(baseURL: baseURL, path: "/api/roasts", token: token)
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.timeoutInterval = 20
@@ -77,9 +115,7 @@ enum HubSync {
 
     /// 从 Cloudflare Coffee Hub 拉取 AI 下发 / 云端保存的目标曲线。
     static func fetchCurves(baseURL: String, token: String) async throws -> [RoastCurve] {
-        let base = normalizedBase(baseURL)
-        guard !base.isEmpty else { throw SyncError.notConfigured }
-        guard let url = URL(string: "\(base)/api/curves") else { throw SyncError.invalidURL }
+        let url = try endpointURL(baseURL: baseURL, path: "/api/curves", token: token)
         var request = URLRequest(url: url)
         request.timeoutInterval = 15
         let trimmedToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -97,11 +133,8 @@ enum HubSync {
         decoder.dateDecodingStrategy = .custom { decoder in
             let container = try decoder.singleValueContainer()
             let raw = try container.decode(String.self)
-            let withFrac = ISO8601DateFormatter()
-            withFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            if let date = withFrac.date(from: raw) { return date }
-            if let date = ISO8601DateFormatter().date(from: raw) { return date }
-            return Date()
+            // 非法日期退回纪元起点而非当前时间，避免异常时间戳篡占最新曲线置顶
+            return parseISO8601Date(raw) ?? Date(timeIntervalSince1970: 0)
         }
         return try decoder.decode(CurvesResponse.self, from: data).curves
     }

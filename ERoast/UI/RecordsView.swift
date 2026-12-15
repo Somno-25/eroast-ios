@@ -644,13 +644,13 @@ struct RoastDetailView: View {
             SectionTitle(title: "目标曲线")
             HStack(spacing: 10) {
                 CapsuleButton("抽点编辑成曲线", style: .primary, enabled: record.samples.count >= 2) {
-                    OrientationManager.shared.openCurveEditor(session: .from(record: record)) { saved in
+                    OrientationManager.shared.openCurveEditor(session: .from(record: record), onSaved: { saved in
                         if central.followState == .active {
                             curveMessage = "已保存曲线「\(saved.name)」（正在跟随当前曲线，未自动切换）。"
                         } else {
                             curveMessage = "已保存并选为当前目标曲线「\(saved.name)」。"
                         }
-                    }
+                    })
                 }
                 CapsuleButton("直接生成曲线", style: .secondary, enabled: record.samples.count >= 2) {
                     let created = curves.add(from: record)

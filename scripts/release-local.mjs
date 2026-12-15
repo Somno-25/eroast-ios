@@ -18,11 +18,20 @@ const repoDir = path.resolve(__dirname, '..');
 const repoSlug = 'Somno-25/eroast-ios';
 const args = process.argv.slice(2);
 const dryRun = args.includes('--dry-run');
+const allowDirty = args.includes('--allow-dirty');
 const notesIdx = args.indexOf('--notes');
 const customNotes = notesIdx >= 0 ? args[notesIdx + 1] : '';
 
 function run(cmd, opts = {}) {
   return execSync(cmd, { cwd: repoDir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...opts }).trim();
+}
+
+// 0. 正式发版前校验工作区干净，防止未提交/未跟踪文件混入正式包
+if (!dryRun && !allowDirty) {
+  const dirty = run('git status --porcelain');
+  if (dirty) {
+    throw new Error(`工作区存在未提交改动，请先提交后再发版（或显式传 --allow-dirty）：\n${dirty}`);
+  }
 }
 
 // 1. 读取标准 SemVer 版本号（MARKETING_VERSION）与构建号（CURRENT_PROJECT_VERSION）
@@ -60,6 +69,8 @@ export PKG_CONFIG_PATH=/usr/local/usr/lib/pkgconfig
 KIT="$HOME/omarchy-apple-dev"
 WORK="$HOME/eroast-src"
 mkdir -p "$WORK"
+# 同步前先清空旧源码目录，避免已删除或重命名的 Swift 文件残留编进正式包
+rm -rf "$WORK/ERoast" "$WORK/ERoastWidget" "$WORK/ERoastTests" "$WORK/ERoastUITests" "$WORK/project.yml" "$WORK/ERoast.xcodeproj"
 (cd "${wslRepoPath}" && tar --exclude=.git --exclude=build --exclude=build-sim --exclude=build-rel --exclude=dist --exclude=shots --exclude=.build -cf - .) | (cd "$WORK" && tar -xf -)
 cd "$WORK"
 "$KIT/xcodegen/bin/xcodegen" generate > /tmp/eroast-xcodegen.log 2>&1
@@ -117,16 +128,16 @@ execFileSync('gh', [
   '--notes', body,
 ], { cwd: repoDir, stdio: 'inherit' });
 
-// 5. 生成并推送 source.json 到 source 分支
+// 5. 生成并推送 source.json 到 source 分支（暂存于 dist/ 下避免污染仓库根目录）
 console.log('→ 正在刷新 source 分支自签源 (source.json)…');
 const token = run('gh auth token');
+const sourceJsonPath = path.join(outDir, 'source.json');
 execFileSync('node', ['scripts/build-source.mjs'], {
   cwd: repoDir,
-  env: { ...process.env, GH_TOKEN: token, GITHUB_REPOSITORY: repoSlug },
+  env: { ...process.env, GH_TOKEN: token, GITHUB_REPOSITORY: repoSlug, SOURCE_OUT: sourceJsonPath },
   stdio: 'inherit',
 });
 
-const sourceJsonPath = path.join(repoDir, 'source.json');
 const contentB64 = fs.readFileSync(sourceJsonPath).toString('base64');
 let sha = '';
 try {

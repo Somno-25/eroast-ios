@@ -379,6 +379,8 @@ final class ERoastCentral: NSObject, ObservableObject {
                 let msg = "手机蓝牙未开启，请在控制中心打开"
                 lastError = msg
                 link = .unavailable(msg)
+            case .poweredOn:
+                break
             @unknown default:
                 autoScan = true
             }

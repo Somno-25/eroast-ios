@@ -1,8 +1,10 @@
 name: build
 
 on:
-  # 日常开发与出包已切到本地 WSL 编译 + x86Sim 验收 + scripts/release-local.mjs 直接发 Release；
-  # GitHub Actions 保留为手动触发兜底（或 PR 检查）。
+  # 每次推送 main 与 PR 自动跑 iOS 单元测试 + macOS 原生编译校验；
+  # 正式打包与创建 GitHub Release 仅在手动 workflow_dispatch 时执行。
+  push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -70,6 +72,17 @@ jobs:
           fi
           tail -n 20 "$LOG"
 
+      - name: 编译 macOS 目标（ERoastMac）
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project ERoast.xcodeproj \
+            -scheme ERoastMac \
+            -destination 'platform=macOS,arch=arm64' \
+            -derivedDataPath build-mac \
+            CODE_SIGNING_ALLOWED=NO \
+            -quiet
+
       - name: 界面截图（演示数据）
         if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/dev'
         run: |
@@ -120,7 +133,7 @@ jobs:
           retention-days: 14
 
       - name: 编译真机包（不签名）
-        if: github.ref == 'refs/heads/main'
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
         run: |
           set -o pipefail
           xcodebuild \
@@ -138,7 +151,7 @@ jobs:
             2>&1 | tail -n 80
 
       - name: 打包成 IPA
-        if: github.ref == 'refs/heads/main'
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
         run: |
           APP="build/Build/Products/Release-iphoneos/ERoast.app"
           test -d "$APP" || { echo "没找到 $APP"; ls -R build/Build/Products || true; exit 1; }
@@ -150,7 +163,7 @@ jobs:
           ls -lh *.ipa
 
       - name: 上传 artifact
-        if: github.ref == 'refs/heads/main'
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@v4
         with:
           name: ERoast-${{ steps.ver.outputs.tag }}-unsigned-ipa
@@ -158,7 +171,7 @@ jobs:
           retention-days: 30
 
       - name: 建 Release 并附上 IPA
-        if: github.ref == 'refs/heads/main'
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.ver.outputs.tag }}
@@ -173,7 +186,7 @@ jobs:
             - 支持实时豆温/RoR/火力/风力曲线、事件标记与失重率、曲线跟随、自动风力/排豆、PID 参数读写及 Cloudflare Coffee Hub MCP 联动。
 
       - name: 更新本仓库的自签源（source 分支，发布后立即生效）
-        if: github.ref == 'refs/heads/main'
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -195,7 +208,7 @@ jobs:
           fi
 
       - name: 通知统一自签源和旧软件源刷新
-        if: github.ref == 'refs/heads/main'
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
         env:
           TOKEN: ${{ secrets.FEED_TOKEN }}
         run: |

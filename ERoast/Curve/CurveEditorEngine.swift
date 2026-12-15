@@ -130,6 +130,10 @@ enum CurveEditorEngine {
             pt.second = max(0, min(RegisterMap.maxPlausibleRoastSeconds, pt.second))
             pt.temperature = clampTemp(pt.temperature)
             if let last = result.last, last.second == pt.second {
+                // 同秒合并时保留已有事件标记，防止标记意外丢失
+                if (pt.markerLabel?.isEmpty ?? true), let prevLabel = last.markerLabel, !prevLabel.isEmpty {
+                    pt.markerLabel = prevLabel
+                }
                 result[result.count - 1] = pt
             } else {
                 result.append(pt)
@@ -416,15 +420,22 @@ enum CurveEditorEngine {
     }
 
     /// 伸缩一爆后的发展段时长（未标记一爆时伸缩最后两个节点区间）。
+    /// 对尾段保留最小节点间距并尊重已有超长曲线上限，防止多个尾节点撞在同一秒被吃掉。
     static func stretchDevelopment(_ points: [RoastCurve.ControlPoint],
                                    deltaSeconds: Int) -> [RoastCurve.ControlPoint] {
         var sorted = normalized(points)
         guard sorted.count >= 2 else { return sorted }
         let anchorIndex = sorted.firstIndex(where: { $0.markerLabel == "一爆" }) ?? (sorted.count - 2)
         guard anchorIndex < sorted.count - 1 else { return sorted }
+        let upperBound = min(
+            RegisterMap.maxPlausibleRoastSeconds,
+            max(maxDurationSeconds, sorted.last?.second ?? maxDurationSeconds)
+        )
         for i in (anchorIndex + 1)..<sorted.count {
+            let remainingAfter = sorted.count - 1 - i
             let minSec = sorted[i - 1].second + minNodeGapSeconds
-            let nextSec = min(maxDurationSeconds, max(minSec, sorted[i].second + deltaSeconds))
+            let maxSec = max(minSec, upperBound - remainingAfter * minNodeGapSeconds)
+            let nextSec = min(maxSec, max(minSec, sorted[i].second + deltaSeconds))
             sorted[i].second = nextSec
         }
         return sorted
