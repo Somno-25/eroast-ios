@@ -135,6 +135,10 @@ final class ERoastCentral: NSObject, ObservableObject {
     @Published private(set) var isScanning = false
     @Published private(set) var devices: [DiscoveredDevice] = []
     @Published private(set) var telemetry: Telemetry?
+    /// 烘豆途中意外断连时保留的最后一帧读数，避免主屏瞬间变 `--`
+    @Published private(set) var lastDisconnectedTelemetry: Telemetry?
+    /// 超过 4 秒未收到蓝牙回包时记录延迟秒数（0 表示实时正常）
+    @Published private(set) var telemetryStaleSeconds = 0
     @Published private(set) var samples: [RoastSample] = []
     @Published private(set) var ror: Double?
     /// 静态配置寄存器（R16–R29）每次成功读回后递增，供设置页「从设备读取」感知刷新
@@ -159,6 +163,7 @@ final class ERoastCentral: NSObject, ObservableObject {
     @Published private(set) var followState: FollowState = .idle
     /// 目标 RoR 接管控制（与曲线跟随互斥，开启后每秒按目标 RoR 动态推算目标豆温写给 R9）
     @Published private(set) var rorTakeoverActive = false
+    @Published private(set) var rorCurrentTargetTemp: Double?
     @Published var targetRoR: Double = 6.0
     private var rorAnchorSecond: Int?
     private var rorAnchorTemp: Double?
@@ -476,9 +481,13 @@ final class ERoastCentral: NSObject, ObservableObject {
         notifyChars.removeAll()
         diagnostics.channelSummary = ""
         lastDataAt = nil
+        telemetryStaleSeconds = 0
         didAttemptNotifyRecovery = false
         commandValues.removeAll()
         pendingTargetWrites = 0
+        if recording.isRecording || !recording.samples.isEmpty, let snapshot = telemetry {
+            lastDisconnectedTelemetry = snapshot
+        }
         registers.removeAll()
         diagnostics.registers.removeAll()
         telemetry = nil
@@ -489,6 +498,7 @@ final class ERoastCentral: NSObject, ObservableObject {
     func disconnect() {
         wantsConnection = false
         teardownConnection()
+        lastDisconnectedTelemetry = nil
         liveActivity.endImmediately()
         stage = nil
         lastError = nil
@@ -751,6 +761,16 @@ final class ERoastCentral: NSObject, ObservableObject {
         rorAnchorSecond = nil
         rorAnchorTemp = nil
         rorLastTargetTemp = nil
+        rorCurrentTargetTemp = nil
+    }
+
+    /// 清除当前选中的目标曲线并切回纯手动烘焙（如正在跟随会先关闭 PID）。
+    func clearSelectedCurve() {
+        if followState == .active {
+            stopFollowing()
+        }
+        selectedCurve = nil
+        appendLog("已清除目标曲线，切回纯手动模式")
     }
 
     /// 连接断开：留下记录的草稿；短时间重连可续接同一锅；跟随之中的话提示用户
@@ -831,12 +851,24 @@ final class ERoastCentral: NSObject, ObservableObject {
                 self.telemetry = zeroedTelemetry
             }
             self.clearRoRTakeover()
+            self.lastDisconnectedTelemetry = nil
             self.followCurveID = curve?.id
             self.automation.reset()
             self.recording.startNewRoast(at: 0, curveID: curve?.id, confirmed: true)
             self.syncRecordingPublished()
             if let curve {
-                try await self.writeRegister(address: RegisterMap.Address.pid, value: 1)
+                do {
+                    try await self.writeRegister(address: RegisterMap.Address.pid, value: 1)
+                } catch {
+                    self.followCurveID = nil
+                    if self.followState == .active { self.followState = .idle }
+                    self.updateLiveActivity(force: true)
+                    throw NSError(
+                        domain: "ERoast",
+                        code: 101,
+                        userInfo: [NSLocalizedDescriptionKey: "计时已清零，但打开 PID 失败，请手动点击「PID 关」开启"]
+                    )
+                }
                 self.consecutiveWriteFailures = 0
                 self.followState = .active
                 self.updateLiveActivity(force: true)
@@ -854,11 +886,18 @@ final class ERoastCentral: NSObject, ObservableObject {
     func stopRoasting() {
         performControl("停止") {
             try await self.writeRegister(address: RegisterMap.Address.stopOrDrop, value: 1)
-            try await self.writeRegister(address: RegisterMap.Address.pid, value: 0)
-            try await self.writeRegister(address: RegisterMap.Address.stopOrDrop, value: 1)
+            // 首条停火指令一旦确认，无论后续收尾写入是否超时，都必须退出跟随/RoR 接管，防止继续下发 R9
             if self.followState == .active { self.followState = .idle }
             self.followCurveID = nil
             self.clearRoRTakeover()
+            self.lastDisconnectedTelemetry = nil
+            var partialWarning: String?
+            do {
+                try await self.writeRegister(address: RegisterMap.Address.pid, value: 0)
+                try await self.writeRegister(address: RegisterMap.Address.stopOrDrop, value: 1)
+            } catch {
+                partialWarning = "已发出停火指令，但二次停机确认超时，请检查机身面板"
+            }
             // 点「停止」时保存本锅（若还未保存）并清空屏幕曲线，回到待机状态
             if self.recording.canSaveProgress {
                 self.saveRecord(finished: true)
@@ -867,15 +906,23 @@ final class ERoastCentral: NSObject, ObservableObject {
             self.automation.reset()
             self.syncRecordingPublished()
             self.liveActivity.endImmediately()
+            if let partialWarning {
+                throw NSError(domain: "ERoast", code: 102, userInfo: [NSLocalizedDescriptionKey: partialWarning])
+            }
             return "地址14=1，地址15=0，地址14=1"
         }
     }
 
     /// 排豆。与官方 app 一致：只写「排豆」（R14=2）。app 这边同时停止跟随（不再写目标温度），
     /// 并在记录里标出豆时刻。机器不会因此停下，要停机器再点「停止」。
-    func dropBeans() {
+    func dropBeans(onFailure: (() -> Void)? = nil) {
         performControl("排豆") {
-            try await self.writeRegister(address: RegisterMap.Address.stopOrDrop, value: 2)
+            do {
+                try await self.writeRegister(address: RegisterMap.Address.stopOrDrop, value: 2)
+            } catch {
+                onFailure?()
+                throw error
+            }
             if self.followState == .active { self.followState = .idle }
             self.followCurveID = nil
             self.clearRoRTakeover()
@@ -1087,6 +1134,7 @@ final class ERoastCentral: NSObject, ObservableObject {
         rorAnchorSecond = sec
         rorAnchorTemp = beanTemp
         rorLastTargetTemp = beanTemp
+        rorCurrentTargetTemp = beanTemp
         rorTakeoverActive = true
         consecutiveWriteFailures = 0
         appendLog(String(format: "开启目标 RoR 接管：%.1f ℃/min（锚点 %.1f ℃）", targetRoR, beanTemp))
@@ -1102,6 +1150,7 @@ final class ERoastCentral: NSObject, ObservableObject {
         rorAnchorSecond = nil
         rorAnchorTemp = nil
         rorLastTargetTemp = nil
+        rorCurrentTargetTemp = nil
         appendLog("退出目标 RoR 接管，关闭 PID")
         sendControl(.pidOff)
         if isRecording { updateLiveActivity(force: true) }
@@ -1128,6 +1177,7 @@ final class ERoastCentral: NSObject, ObservableObject {
         target = min(target, beanTemp + 8.0)
         target = min(250.0, max(0.0, target))
         rorLastTargetTemp = target
+        rorCurrentTargetTemp = target
         sendControl(.targetTemperature(Int((target * 10).rounded())))
     }
 
@@ -1287,6 +1337,8 @@ final class ERoastCentral: NSObject, ObservableObject {
                 let includeConfig = self.needsConfigRefresh || (cycle % 10 == 0)
                 self.needsConfigRefresh = false
                 let roundBatches = includeConfig ? RegisterMap.batches : RegisterMap.liveBatches
+                let liveBatchLastIndex = RegisterMap.liveBatches.count - 1
+                var receivedLiveBatch = false
                 for (i, batch) in roundBatches.enumerated() {
                     if Task.isCancelled { break }
                     await self.waitWrites()
@@ -1299,10 +1351,19 @@ final class ERoastCentral: NSObject, ObservableObject {
                         self.diagnostics.registers = self.registers
                         if batch.start >= 16 {
                             self.configRevision &+= 1
+                            let updated = Telemetry(registers: self.registers, temperatureOffset: self.currentOffset)
+                            if updated != self.telemetry {
+                                self.telemetry = updated
+                            }
+                        } else {
+                            receivedLiveBatch = true
                         }
-                        self.consumeTelemetry()
                     } catch {
                         // 超时或异常应答：跳过这一批，下一轮再读
+                    }
+                    // 等实时双批（R2–R8 与 R9–R15）都跑完再统一消费一帧，避免混合新计时与旧火力/PID 误开幽灵锅
+                    if i == liveBatchLastIndex, receivedLiveBatch {
+                        self.consumeTelemetry()
                     }
                     let isLast = i == roundBatches.count - 1
                     await self.pause(isLast ? RegisterMap.cycleGap : RegisterMap.batchGap)
@@ -1310,14 +1371,22 @@ final class ERoastCentral: NSObject, ObservableObject {
                 cycle += 1
             }
         }
-        // 心跳检测 + macOS 通知通道自愈：
+        // 心跳检测 + 延迟提示 + macOS 通知通道自愈：
         // - 连上 4 秒仍 0 回包时自动重刷全部通知 CCCD（false→true）并切换备用写特征（如 FFF1↔FFF3）；
+        // - 超过 4 秒无新数据在主屏给出延迟警示；
         // - 超过 20 秒没有收到任何通知则断开并按设置重连。
         heartbeatTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(2))
+                try? await Task.sleep(for: .seconds(1))
                 guard !Task.isCancelled, let self, case .ready = self.link else { return }
                 let now = Date()
+                if let last = self.lastDataAt {
+                    let lag = Int(now.timeIntervalSince(last))
+                    let stale = lag >= 4 ? lag : 0
+                    if self.telemetryStaleSeconds != stale {
+                        self.telemetryStaleSeconds = stale
+                    }
+                }
                 if self.lastDataAt == nil,
                    !self.didAttemptNotifyRecovery,
                    now.timeIntervalSince(connectedAt) >= 4,
@@ -1568,6 +1637,12 @@ final class ERoastCentral: NSObject, ObservableObject {
         while let frame = parser.nextFrame() {
             diagnostics.stats.received += 1
             lastDataAt = Date()
+            if telemetryStaleSeconds != 0 {
+                telemetryStaleSeconds = 0
+            }
+            if lastDisconnectedTelemetry != nil {
+                lastDisconnectedTelemetry = nil
+            }
             appendLog("← " + Self.hex(frame))
             let readStart = pendingRead?.start ?? -1
             switch Modbus.parse(frame, readStart: readStart) {
@@ -1707,10 +1782,13 @@ final class ERoastCentral: NSObject, ObservableObject {
                     config: settings.autoWindConfig,
                     second: second,
                     beanTemp: beanTemp,
-                    currentWindRaw: registers[RegisterMap.Address.windPower]
+                    currentWindRaw: registers[RegisterMap.Address.windPower],
+                    minWindRaw: effectiveMinWindRaw
                 ) {
                     let percent = Double(windRaw) / 10
-                    appendLog(String(format: "自动风力：调到 %.1f %%", percent))
+                    let message = String(format: "自动风力已调到 %.0f %%", percent)
+                    appendLog(message)
+                    showFeedback(.ok, message)
                     Task { @MainActor [weak self] in
                         try? await self?.writeRegister(address: RegisterMap.Address.windPower, value: windRaw)
                     }
@@ -1723,7 +1801,10 @@ final class ERoastCentral: NSObject, ObservableObject {
                     alreadyDropped: recording.events.contains(where: { $0.kind == .drop })
                    ) {
                     appendLog("自动排豆：\(reason.description)")
-                    dropBeans()
+                    dropBeans { [weak self] in
+                        self?.automation.noteAutoDropFailed(at: second)
+                        self?.appendLog("自动排豆写入失败，2 秒后自动重试")
+                    }
                 }
             }
             if outcome.shouldSaveProgress {

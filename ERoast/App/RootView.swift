@@ -14,6 +14,7 @@ struct RootView: View {
     @State private var showDiagnostics = false
     @State private var importError: String?
     @State private var isDropTargeted = false
+    @State private var isWideLayout = Platform.isMac
     #if os(macOS)
     @ObservedObject private var macUpdater = MacUpdater.shared
     #endif
@@ -72,6 +73,8 @@ struct RootView: View {
             .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
                 handleDroppedFiles(providers, isWide: isWide)
             }
+            .onAppear { isWideLayout = isWide }
+            .onChange(of: isWide) { _, newValue in isWideLayout = newValue }
         }
         .background(Theme.bg.ignoresSafeArea())
         .tint(Theme.fg)
@@ -127,11 +130,11 @@ struct RootView: View {
             if handleLiveActivityURL(url) { return }
             importError = central.importCurve(at: url)
             if importError == nil {
-                #if os(macOS)
-                tab = .curves
-                #else
-                showCurves = true
-                #endif
+                if isWideLayout {
+                    tab = .curves
+                } else {
+                    showCurves = true
+                }
             }
         }
         .alert("导入失败", isPresented: Binding(

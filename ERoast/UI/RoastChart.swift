@@ -57,14 +57,14 @@ struct RoastChart: View {
         return max(120, Int((Double(last) * 1.08).rounded(.up)))
     }
 
-    private var yMin: Double {
-        let low = series.flatMap(\.points).map(\.temp).min() ?? 0
+    private func yMin(for list: [Series]) -> Double {
+        let low = list.flatMap(\.points).map(\.temp).min() ?? 0
         guard low >= 55 else { return 0 }
         return max(0, ((low - 15) / 10).rounded(.down) * 10)
     }
 
-    private var yMax: Double {
-        let top = series.flatMap(\.points).map(\.temp).max() ?? 0
+    private func yMax(for list: [Series]) -> Double {
+        let top = list.flatMap(\.points).map(\.temp).max() ?? 0
         // 顶部留足 ~35 ℃ 余量，确保高温度区的一爆/出豆引线标签有舒展空间不压线
         return max(230, ((top + 35) / 10).rounded(.up) * 10)
     }
@@ -76,8 +76,11 @@ struct RoastChart: View {
     }
 
     var body: some View {
+        let chartSeries = series
+        let minY = yMin(for: chartSeries)
+        let maxY = yMax(for: chartSeries)
         Chart {
-            ForEach(series) { series in
+            ForEach(chartSeries) { series in
                 line(series)
             }
 
@@ -117,7 +120,7 @@ struct RoastChart: View {
         ])
         .chartLegend(.hidden)
         .chartXScale(domain: 0...xMax)
-        .chartYScale(domain: yMin...yMax)
+        .chartYScale(domain: minY...maxY)
         .chartXAxis {
             AxisMarks(values: .automatic(desiredCount: 5)) { value in
                 AxisGridLine().foregroundStyle(Theme.line)
@@ -399,12 +402,11 @@ struct RoastLanes: View {
         return list
     }
 
-    private var latestRoR: Double? { rorPoints.last?.value }
     private var latestFire: Double? { samples.last(where: { $0.firePower != nil })?.firePower }
     private var latestWind: Double? { samples.last(where: { $0.windPower != nil })?.windPower }
 
-    private var rorDomainAndTicks: (ClosedRange<Double>, [Double]) {
-        let values = rorPoints.map(\.value)
+    private func rorDomainAndTicks(for points: [RoRPoint]) -> (ClosedRange<Double>, [Double]) {
+        let values = points.map(\.value)
         let rawMin = values.min() ?? 0
         let rawMax = values.max() ?? 20
         let lo = min(0, (rawMin / 5).rounded(.down) * 5)
@@ -414,10 +416,12 @@ struct RoastLanes: View {
     }
 
     var body: some View {
-        let (rorDomain, rorTicks) = rorDomainAndTicks
+        // 单次计算并复用，彻底消除 Chart 逐点闭包重复计算 rorPoints 造成的 O(N^2) 卡死
+        let points = rorPoints
+        let (rorDomain, rorTicks) = rorDomainAndTicks(for: points)
         if horizontal {
             HStack(spacing: 12) {
-                rorLane(domain: rorDomain, ticks: rorTicks, chartHeight: 62)
+                rorLane(points: points, domain: rorDomain, ticks: rorTicks, chartHeight: 62)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 8)
                     .background(laneCardBackground)
@@ -428,7 +432,7 @@ struct RoastLanes: View {
             }
         } else {
             VStack(alignment: .leading, spacing: 10) {
-                rorLane(domain: rorDomain, ticks: rorTicks, chartHeight: 54)
+                rorLane(points: points, domain: rorDomain, ticks: rorTicks, chartHeight: 54)
                 powerLane(chartHeight: 54)
             }
         }
@@ -440,12 +444,13 @@ struct RoastLanes: View {
             .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Theme.line, lineWidth: 0.5))
     }
 
-    private func rorLane(domain: ClosedRange<Double>, ticks: [Double], chartHeight: CGFloat) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+    private func rorLane(points: [RoRPoint], domain: ClosedRange<Double>, ticks: [Double], chartHeight: CGFloat) -> some View {
+        let isSinglePoint = points.count == 1
+        return VStack(alignment: .leading, spacing: 4) {
             legendItem("升温率", color: Theme.fg,
-                       value: latestRoR.map { String(format: "%.1f", $0) } ?? "--", unit: "℃/min")
-            Chart(rorPoints) { point in
-                if rorPoints.count == 1 {
+                       value: points.last.map { String(format: "%.1f", $0.value) } ?? "--", unit: "℃/min")
+            Chart(points) { point in
+                if isSinglePoint {
                     PointMark(x: .value("时间", point.second), y: .value("升温率", point.value))
                         .foregroundStyle(Theme.fg)
                 } else {

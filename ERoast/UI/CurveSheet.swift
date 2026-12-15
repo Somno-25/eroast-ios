@@ -14,6 +14,7 @@ struct CurveSheet: View {
     @State private var showImporter = false
     @State private var confirmDelete: RoastCurve?
     @State private var confirmSwitch: RoastCurve?
+    @State private var confirmClear = false
     @State private var importError: String?
     @State private var pullingCloud = false
     @State private var cloudMessage: String?
@@ -91,6 +92,16 @@ struct CurveSheet: View {
                 }
             }
         }
+        .confirmationDialog(
+            "正在跟随当前曲线，取消目标曲线将停止跟随并关闭 PID。",
+            isPresented: $confirmClear,
+            titleVisibility: .visible
+        ) {
+            Button("停止跟随并切回手动", role: .destructive) {
+                central.clearSelectedCurve()
+                isPresented = false
+            }
+        }
         .alert("导入失败", isPresented: Binding(
             get: { importError != nil },
             set: { if !$0 { importError = nil } }
@@ -106,6 +117,36 @@ struct CurveSheet: View {
     private var curveSection: some View {
         VStack(alignment: .leading, spacing: 14) {
             SectionTitle(title: "曲线", trailing: "\(curves.curves.count) 条")
+            if let current = central.selectedCurve {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(central.followState == .active ? "正在跟随" : "当前目标曲线")
+                            .font(Theme.text(11))
+                            .foregroundStyle(central.followState == .active ? Theme.accent : Theme.fg3)
+                        Text(current.name)
+                            .font(Theme.text(13, .medium))
+                            .foregroundStyle(Theme.fg)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 8)
+                    Button("切回手动") {
+                        if central.followState == .active {
+                            confirmClear = true
+                        } else {
+                            central.clearSelectedCurve()
+                            isPresented = false
+                        }
+                    }
+                    .font(Theme.text(12, .medium))
+                    .foregroundStyle(Theme.fg2)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(Capsule().fill(Theme.panel))
+                    .buttonStyle(PressFeedback())
+                }
+                .padding(12)
+                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.fill))
+            }
             if curves.curves.isEmpty {
                 Text("还没有曲线。导入一份 Artisan 的 .alog 文件，或者烘完一锅后用它的记录生成。")
                     .font(Theme.text(13))

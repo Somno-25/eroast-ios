@@ -13,6 +13,7 @@ struct CurvesWorkspaceView: View {
     @State private var showImporter = false
     @State private var confirmDelete: RoastCurve?
     @State private var confirmSwitch: RoastCurve?
+    @State private var confirmClear = false
     @State private var importError: String?
     @State private var pullingCloud = false
     @State private var statusMessage: String?
@@ -87,6 +88,16 @@ struct CurvesWorkspaceView: View {
                     central.selectedCurve = curve
                     statusMessage = "已切换目标曲线为「\(curve.name)」"
                 }
+            }
+        }
+        .confirmationDialog(
+            "正在跟随当前曲线，取消目标曲线将停止跟随并关闭 PID。",
+            isPresented: $confirmClear,
+            titleVisibility: .visible
+        ) {
+            Button("停止跟随并切回手动", role: .destructive) {
+                central.clearSelectedCurve()
+                statusMessage = "已停止跟随并切回纯手动模式"
             }
         }
         .alert("导入失败", isPresented: Binding(
@@ -273,9 +284,18 @@ struct CurvesWorkspaceView: View {
                         .buttonStyle(.plain)
                     }
                     Button {
-                        selectAsTarget(curve)
+                        if isTarget {
+                            if central.followState == .active {
+                                confirmClear = true
+                            } else {
+                                central.clearSelectedCurve()
+                                statusMessage = "已取消目标曲线，切回纯手动模式"
+                            }
+                        } else {
+                            selectAsTarget(curve)
+                        }
                     } label: {
-                        Text(isTarget ? "当前目标曲线" : "设为目标曲线")
+                        Text(isTarget ? "取消目标曲线" : "设为目标曲线")
                             .font(Theme.text(12, .medium))
                             .foregroundStyle(isTarget ? Theme.accent : Theme.fg)
                             .padding(.horizontal, 12)
@@ -283,7 +303,6 @@ struct CurvesWorkspaceView: View {
                             .background(Capsule().fill(Theme.fill))
                     }
                     .buttonStyle(PressFeedback())
-                    .disabled(isTarget)
 
                     Button {
                         openEditor(.from(curve: curve))
@@ -435,10 +454,10 @@ struct CurvesWorkspaceView: View {
     }
 
     private func openEditor(_ session: CurveEditorSession) {
-        OrientationManager.shared.openCurveEditor(session: session) { saved in
+        OrientationManager.shared.openCurveEditor(session: session, onSaved: { saved in
             focusedCurveID = saved.id
             statusMessage = "已保存曲线「\(saved.name)」"
-        }
+        })
     }
 
     private func selectAsTarget(_ curve: RoastCurve) {

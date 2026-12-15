@@ -49,6 +49,7 @@ struct RoastAutomation {
     /// 本锅内用户手动调节过风力后，暂停自动风力，避免自动逻辑把用户手调的风速又改回去
     private(set) var manualWindOverride = false
     private(set) var autoDropTriggered = false
+    private var autoDropRetryAfterSecond: Int?
 
     mutating func reset() {
         appliedWindPhase = nil
@@ -58,6 +59,7 @@ struct RoastAutomation {
         windRetriedForCurrentPhase = false
         manualWindOverride = false
         autoDropTriggered = false
+        autoDropRetryAfterSecond = nil
     }
 
     /// 用户手动加减或直接修改风力时调用：本锅不再自动覆盖风力。
@@ -73,12 +75,14 @@ struct RoastAutomation {
         config: AutoWindConfig,
         second: Int,
         beanTemp: Double,
-        currentWindRaw: UInt16?
+        currentWindRaw: UInt16?,
+        minWindRaw: Int = 0
     ) -> Int? {
         guard config.enabled, second > 0, !manualWindOverride else { return nil }
         let desiredPhase: WindPhase = (appliedWindPhase == .target || beanTemp >= config.triggerTemp) ? .target : .start
         let percent = desiredPhase == .start ? config.startPower : config.targetPower
-        let desiredRaw = Int((min(100, max(0, percent)) * 10).rounded())
+        let floorRaw = min(RegisterMap.powerLimit, max(0, minWindRaw))
+        let desiredRaw = max(floorRaw, Int((min(100, max(0, percent)) * 10).rounded()))
 
         if appliedWindPhase != desiredPhase {
             appliedWindPhase = desiredPhase
@@ -110,7 +114,7 @@ struct RoastAutomation {
         return nil
     }
 
-    /// 评估当前秒是否需要自动排豆。一锅最多触发一次。
+    /// 评估当前秒是否需要自动排豆。一锅最多触发一次；若蓝牙写入失败，调用 `noteAutoDropFailed(at:)` 解锁并在 2 秒后重试。
     mutating func evaluateAutoDrop(
         config: AutoDropConfig,
         second: Int,
@@ -118,14 +122,25 @@ struct RoastAutomation {
         alreadyDropped: Bool
     ) -> AutoDropReason? {
         guard config.enabled, second > 0, !autoDropTriggered, !alreadyDropped else { return nil }
+        if let retryAfter = autoDropRetryAfterSecond, second < retryAfter {
+            return nil
+        }
         if config.triggerSeconds > 0, second >= config.triggerSeconds {
             autoDropTriggered = true
+            autoDropRetryAfterSecond = nil
             return .time(second)
         }
         if config.triggerTemp > 0, beanTemp >= config.triggerTemp {
             autoDropTriggered = true
+            autoDropRetryAfterSecond = nil
             return .temperature(beanTemp)
         }
         return nil
+    }
+
+    /// 自动排豆 BLE 写入失败时回滚触发锁，允许 2 秒后再次尝试，防止瞬时超时导致永久失灵。
+    mutating func noteAutoDropFailed(at second: Int) {
+        autoDropTriggered = false
+        autoDropRetryAfterSecond = second + 2
     }
 }

@@ -15,6 +15,59 @@ struct RoastView: View {
 
     /// 正在输入的火力或风力寄存器地址（共用一个键盘「完成」按钮，避免出现两个）
     @FocusState private var focusedPowerAddress: Int?
+    /// 点击键盘「完成」时递增，仅由 PowerField 响应提交，失焦不再误发半截输入
+    @State private var powerCommitToken = 0
+    @State private var pendingAction: PendingControlAction?
+    @State private var pendingAutomationDisable: PendingAutomationDisable?
+
+    private enum PendingControlAction: Identifiable {
+        case stop
+        case drop
+        case reCharge
+
+        var id: String {
+            switch self {
+            case .stop: return "stop"
+            case .drop: return "drop"
+            case .reCharge: return "reCharge"
+            }
+        }
+
+        var title: String {
+            switch self {
+            case .stop: return "确认停止烘焙？将关闭火力并结束本锅记录。"
+            case .drop: return "确认立即排豆？机器将打开排豆口并标记出豆。"
+            case .reCharge: return "正在烘焙记录中，重新投豆将清零计时并开启新一锅。"
+            }
+        }
+
+        var confirmLabel: String {
+            switch self {
+            case .stop: return "确认停止"
+            case .drop: return "确认排豆"
+            case .reCharge: return "重新投豆"
+            }
+        }
+    }
+
+    private enum PendingAutomationDisable: Identifiable {
+        case autoWind
+        case autoDrop
+
+        var id: String {
+            switch self {
+            case .autoWind: return "autoWind"
+            case .autoDrop: return "autoDrop"
+            }
+        }
+
+        var title: String {
+            switch self {
+            case .autoWind: return "关闭「到温自动切风」？"
+            case .autoDrop: return "关闭「自动排豆」？"
+            }
+        }
+    }
 
     private static let quickEvents: [RoastEventKind] = [.drying, .firstCrack, .firstCrackEnd, .secondCrack, .drop]
 
@@ -27,6 +80,32 @@ struct RoastView: View {
         isReady ? central.telemetry : nil
     }
 
+    /// 断连后保留最后一帧读数供主屏置灰展示，不瞬间清空成 `--`
+    private var displayTelemetry: Telemetry? {
+        telemetry ?? central.lastDisconnectedTelemetry
+    }
+
+    /// 当前实际生效的目标温度（优先 RoR 接管实时目标 → 跟随曲线当前秒目标 → 机器 R9 目标）
+    private var activeTargetTemp: Double? {
+        if central.rorTakeoverActive {
+            return central.rorCurrentTargetTemp ?? displayTelemetry?.targetTemp
+        }
+        if central.followState == .active,
+           let sec = displayTelemetry?.seconds,
+           let curveTarget = central.selectedCurve?.target(at: sec) {
+            return curveTarget
+        }
+        if displayTelemetry?.pidEnabled == true {
+            return displayTelemetry?.targetTemp
+        }
+        return nil
+    }
+
+    private var deltaTemp: Double? {
+        guard let bt = displayTelemetry?.beanTemp, let target = activeTargetTemp else { return nil }
+        return bt - target
+    }
+
     /// 断开后保留已画的曲线，这一锅已经自动存进「记录」
     private var hasChart: Bool {
         isReady || !central.samples.isEmpty
@@ -37,20 +116,94 @@ struct RoastView: View {
     }
 
     var body: some View {
-        if isWide {
-            wideBody
-        } else {
-            compactBody
+        Group {
+            if isWide {
+                wideBody
+            } else {
+                compactBody
+            }
         }
+        .confirmationDialog(
+            pendingAction?.title ?? "",
+            isPresented: Binding(
+                get: { pendingAction != nil },
+                set: { if !$0 { pendingAction = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let action = pendingAction {
+                Button(action.confirmLabel, role: .destructive) {
+                    executeConfirmed(action)
+                }
+            }
+            Button("取消", role: .cancel) {}
+        }
+        .confirmationDialog(
+            pendingAutomationDisable?.title ?? "",
+            isPresented: Binding(
+                get: { pendingAutomationDisable != nil },
+                set: { if !$0 { pendingAutomationDisable = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let target = pendingAutomationDisable {
+                Button("立即关闭", role: .destructive) {
+                    switch target {
+                    case .autoWind: settings.autoWindEnabled = false
+                    case .autoDrop: settings.autoDropEnabled = false
+                    }
+                }
+            }
+            Button("保持开启", role: .cancel) {}
+        }
+    }
+
+    private func triggerStop() {
+        if central.isRecording {
+            pendingAction = .stop
+        } else {
+            central.stopRoasting()
+        }
+    }
+
+    private func triggerDrop() {
+        if central.isRecording {
+            pendingAction = .drop
+        } else {
+            central.dropBeans()
+        }
+    }
+
+    private func triggerCharge() {
+        if central.isRecording {
+            pendingAction = .reCharge
+        } else {
+            central.charge()
+        }
+    }
+
+    private func executeConfirmed(_ action: PendingControlAction) {
+        switch action {
+        case .stop: central.stopRoasting()
+        case .drop: central.dropBeans()
+        case .reCharge: central.charge()
+        }
+    }
+
+    private func commitFocusedPower() {
+        powerCommitToken &+= 1
+        focusedPowerAddress = nil
     }
 
     private var compactBody: some View {
         Group {
             if hasChart {
                 // 全屏自适应布局：主温度图自动吃满剩余纵向高度，彻底消除事件栏与底部控制区之间的大片空白
-                VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 8) {
                     readouts
+                    disconnectBanner
                     followBanner
+                    automationBadges
                     chartSection
                 }
                 .padding(.horizontal, 16)
@@ -61,6 +214,9 @@ struct RoastView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
                         readouts
+                        disconnectBanner
+                        automationBadges
+                        curveAndRoRBar
                         emptyChart
                     }
                     .padding(.horizontal, 16)
@@ -81,11 +237,13 @@ struct RoastView: View {
     private var wideBody: some View {
         HStack(spacing: 0) {
             // 左主画布区
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 10) {
+                disconnectBanner
                 followBanner
+                automationBadges
                 if hasChart {
                     RoastChart(samples: central.samples,
-                               showsTarget: settings.showsTargetLine && central.selectedCurve == nil,
+                               showsTarget: central.rorTakeoverActive || (settings.showsTargetLine && central.selectedCurve == nil),
                                curve: central.selectedCurve,
                                events: central.events,
                                height: nil)
@@ -120,23 +278,29 @@ struct RoastView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .erKeyboardDoneToolbar(visible: focusedPowerAddress != nil) {
-            focusedPowerAddress = nil
+            commitFocusedPower()
         }
     }
 
     private var wideControlRail: some View {
-        let telemetry = telemetry
+        let shown = displayTelemetry
+        let isStale = !isReady && central.lastDisconnectedTelemetry != nil
         return VStack(alignment: .leading, spacing: 14) {
             // 顶部大号豆温 + 右侧计时 / PID / RoR（严格单行不折行）
             HStack(alignment: .bottom, spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("实时豆温")
-                        .font(Theme.text(11))
-                        .foregroundStyle(Theme.fg3)
+                    HStack(spacing: 6) {
+                        Text(isStale ? "最后豆温" : "实时豆温")
+                            .font(Theme.text(11))
+                            .foregroundStyle(isStale ? Theme.red : Theme.fg3)
+                        if isReady && central.telemetryStaleSeconds >= 4 {
+                            staleBadge
+                        }
+                    }
                     HStack(alignment: .firstTextBaseline, spacing: 3) {
-                        Text(Format.temp(telemetry?.beanTemp))
+                        Text(Format.temp(shown?.beanTemp))
                             .font(Theme.number(42, .light))
-                            .foregroundStyle(Theme.fg)
+                            .foregroundStyle(isStale ? Theme.fg3 : Theme.fg)
                             .lineLimit(1)
                             .minimumScaleFactor(0.8)
                             .fixedSize(horizontal: true, vertical: false)
@@ -148,7 +312,7 @@ struct RoastView: View {
                 }
                 Spacer(minLength: 6)
                 VStack(alignment: .trailing, spacing: 4) {
-                    Text(central.isRecording ? Format.clock(telemetry?.seconds) : "--:--")
+                    Text((central.isRecording || isStale) ? Format.clock(shown?.seconds) : "--:--")
                         .font(Theme.number(22, .medium))
                         .foregroundStyle(central.isRecording ? Theme.fg : Theme.fg3)
                         .lineLimit(1)
@@ -164,7 +328,9 @@ struct RoastView: View {
                 }
             }
 
-            if !isReady, let error = central.lastError {
+            liveMetricsStrip
+
+            if !isReady, central.lastDisconnectedTelemetry == nil, let error = central.lastError {
                 Text(error)
                     .font(Theme.text(12))
                     .foregroundStyle(Theme.fg2)
@@ -201,33 +367,35 @@ struct RoastView: View {
 
                 Hairline()
 
-                HStack(spacing: 6) {
-                    Text("目标 RoR 接管")
+                HStack(spacing: 8) {
+                    Text("RoR 接管")
                         .font(Theme.text(12))
                         .foregroundStyle(central.rorTakeoverActive ? Theme.accent : Theme.fg2)
                     Spacer(minLength: 4)
-                    Button { central.adjustTargetRoR(by: -0.5) } label: {
-                        Image(systemName: "minus")
-                            .font(.system(size: 9, weight: .semibold))
+                    HStack(spacing: 4) {
+                        Button { central.adjustTargetRoR(by: -0.5) } label: {
+                            Image(systemName: "minus")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(Theme.fg)
+                                .frame(width: 28, height: 28)
+                                .background(Circle().fill(Theme.panel))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!isReady)
+                        Text(String(format: "%.1f", central.targetRoR))
+                            .font(Theme.number(12, .semibold))
                             .foregroundStyle(Theme.fg)
-                            .frame(width: 22, height: 22)
-                            .background(Circle().fill(Theme.panel))
+                            .frame(width: 34)
+                        Button { central.adjustTargetRoR(by: 0.5) } label: {
+                            Image(systemName: "plus")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(Theme.fg)
+                                .frame(width: 28, height: 28)
+                                .background(Circle().fill(Theme.panel))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!isReady)
                     }
-                    .buttonStyle(.plain)
-                    .disabled(!isReady)
-                    Text(String(format: "%.1f", central.targetRoR))
-                        .font(Theme.number(12, .semibold))
-                        .foregroundStyle(Theme.fg)
-                        .frame(width: 34)
-                    Button { central.adjustTargetRoR(by: 0.5) } label: {
-                        Image(systemName: "plus")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(Theme.fg)
-                            .frame(width: 22, height: 22)
-                            .background(Circle().fill(Theme.panel))
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!isReady)
                     Button(central.rorTakeoverActive ? "退出" : "接管") {
                         if central.rorTakeoverActive {
                             central.stopRoRTakeover()
@@ -237,8 +405,8 @@ struct RoastView: View {
                     }
                     .font(Theme.text(11, .medium))
                     .foregroundStyle(central.rorTakeoverActive ? Theme.bg : Theme.fg)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 6)
                     .background(Capsule().fill(central.rorTakeoverActive ? Theme.fg : Theme.panel))
                     .buttonStyle(PressFeedback())
                     .disabled(!isReady)
@@ -248,20 +416,20 @@ struct RoastView: View {
             .padding(12)
             .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.fill))
 
-            // 2×2 核心机器控制胶囊
+            // 2×2 核心机器控制胶囊（烘焙中突出「排豆」、弱化「投豆」，并启用确认防误触）
             let gridColumns = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
             LazyVGrid(columns: gridColumns, spacing: 10) {
                 CapsuleButton("启动", enabled: isReady, tint: sending("启动烘焙") ? Theme.accent : nil) {
                     central.startRoasting()
                 }
-                CapsuleButton("投豆", style: .primary, enabled: isReady, tint: sending("投豆") ? Theme.accent : nil) {
-                    central.charge()
+                CapsuleButton("投豆", style: central.isRecording ? .secondary : .primary, enabled: isReady, tint: sending("投豆") ? Theme.accent : nil) {
+                    triggerCharge()
                 }
-                CapsuleButton("排豆", enabled: isReady, tint: sending("排豆") ? Theme.accent : nil) {
-                    central.dropBeans()
+                CapsuleButton("排豆", style: central.isRecording ? .primary : .secondary, enabled: isReady, tint: sending("排豆") ? Theme.accent : nil) {
+                    triggerDrop()
                 }
                 CapsuleButton("停止", style: .danger, enabled: isReady, tint: sending("停止") ? Theme.accent : nil) {
-                    central.stopRoasting()
+                    triggerStop()
                 }
             }
 
@@ -307,7 +475,7 @@ struct RoastView: View {
             stepButton("minus", enabled: canDecrease) {
                 central.adjust(address, name: name, byTenths: -stepTenths)
             }
-            PowerField(address: address, name: name, value: value, focusedAddress: $focusedPowerAddress)
+            PowerField(address: address, name: name, value: value, focusedAddress: $focusedPowerAddress, commitToken: powerCommitToken)
                 .disabled(!isReady)
             stepButton("plus", enabled: canIncrease) {
                 central.adjust(address, name: name, byTenths: stepTenths)
@@ -318,27 +486,31 @@ struct RoastView: View {
         .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.fill))
     }
 
-    // MARK: - 顶部读数（左大号豆温，右耗时 + PID 胶囊 + 实时 RoR）
+    // MARK: - 顶部读数（左大号豆温，右耗时 + PID 胶囊 + 实时 RoR；含目标温 ΔT 与一爆后醒目 DTR）
 
     private var readouts: some View {
-        let telemetry = telemetry
-        return VStack(alignment: .leading, spacing: 6) {
+        let shown = displayTelemetry
+        let isStale = !isReady && central.lastDisconnectedTelemetry != nil
+        return VStack(alignment: .leading, spacing: 5) {
             HStack(alignment: .center, spacing: 8) {
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Text(Format.temp(telemetry?.beanTemp))
+                    Text(Format.temp(shown?.beanTemp))
                         .font(Theme.number(46, .light))
-                        .foregroundStyle(Theme.fg)
+                        .foregroundStyle(isStale ? Theme.fg3 : Theme.fg)
                     Text("℃")
                         .font(Theme.text(16))
                         .foregroundStyle(Theme.fg3)
+                    if isReady && central.telemetryStaleSeconds >= 4 {
+                        staleBadge
+                    }
                 }
                 Spacer(minLength: 8)
                 VStack(alignment: .trailing, spacing: 2) {
                     HStack(alignment: .firstTextBaseline, spacing: 5) {
-                        Text(central.isRecording ? "耗时" : "待机")
+                        Text(central.isRecording ? "耗时" : (isStale ? "断连" : "待机"))
                             .font(Theme.text(11))
-                            .foregroundStyle(Theme.fg3)
-                        Text(central.isRecording ? Format.clock(telemetry?.seconds) : "--:--")
+                            .foregroundStyle(isStale ? Theme.red : Theme.fg3)
+                        Text((central.isRecording || isStale) ? Format.clock(shown?.seconds) : "--:--")
                             .font(Theme.number(22, .medium))
                             .foregroundStyle(central.isRecording ? Theme.fg : Theme.fg3)
                     }
@@ -352,11 +524,159 @@ struct RoastView: View {
                     }
                 }
             }
-            if !isReady, let error = central.lastError {
+            liveMetricsStrip
+            if !isReady, central.lastDisconnectedTelemetry == nil, let error = central.lastError {
                 Text(error)
                     .font(Theme.text(12))
                     .foregroundStyle(Theme.fg2)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private var staleBadge: some View {
+        Text("延迟 \(central.telemetryStaleSeconds)s")
+            .font(Theme.number(10, .semibold))
+            .foregroundStyle(Theme.bg)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(Capsule().fill(Theme.accent))
+            .fixedSize()
+    }
+
+    @ViewBuilder
+    private var liveMetricsStrip: some View {
+        let hasTarget = activeTargetTemp != nil
+        let hasDTR = record.firstCrack != nil && record.developmentPercent != nil
+        if hasTarget || hasDTR {
+            HStack(spacing: 10) {
+                if let target = activeTargetTemp {
+                    HStack(spacing: 5) {
+                        Text(central.rorTakeoverActive ? "接管目标" : "目标")
+                            .font(Theme.text(11))
+                            .foregroundStyle(Theme.fg3)
+                        Text("\(Format.temp(target))℃")
+                            .font(Theme.number(12, .semibold))
+                            .foregroundStyle(Theme.fg)
+                        if let delta = deltaTemp {
+                            let isWideDelta = abs(delta) >= 2.5
+                            Text(String(format: "Δ%+.1f℃", delta))
+                                .font(Theme.number(11, .semibold))
+                                .foregroundStyle(isWideDelta ? Theme.red : Theme.fg2)
+                        }
+                    }
+                }
+                Spacer(minLength: 4)
+                if let dtr = record.developmentPercent, let dev = record.developmentSeconds {
+                    HStack(spacing: 5) {
+                        Text("DTR")
+                            .font(Theme.text(11, .medium))
+                            .foregroundStyle(Theme.accent)
+                        Text(String(format: "%.1f%%", dtr))
+                            .font(Theme.number(15, .semibold))
+                            .foregroundStyle(Theme.accent)
+                        Text("· \(Format.clock(dev))")
+                            .font(Theme.number(12, .medium))
+                            .foregroundStyle(Theme.fg2)
+                    }
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.fill.opacity(0.65)))
+        }
+    }
+
+    @ViewBuilder
+    private var disconnectBanner: some View {
+        if !isReady, central.lastDisconnectedTelemetry != nil {
+            HStack(alignment: .center, spacing: 10) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Theme.red)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("蓝牙连接已断开")
+                        .font(Theme.text(12, .semibold))
+                        .foregroundStyle(Theme.red)
+                    Text("机器仍按机身运行，5 分钟内重连自动续接本锅")
+                        .font(Theme.text(11))
+                        .foregroundStyle(Theme.fg2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 6)
+                CapsuleButton("立即重连", style: .danger) {
+                    if central.lastDeviceID != nil {
+                        central.connectRemembered()
+                    } else {
+                        showDevices = true
+                    }
+                }
+                .frame(width: 86)
+            }
+            .padding(11)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(Theme.red.opacity(0.08))
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Theme.red.opacity(0.35), lineWidth: 0.75))
+            )
+        }
+    }
+
+    @ViewBuilder
+    private var automationBadges: some View {
+        if settings.autoWindEnabled || settings.autoDropEnabled {
+            HStack(spacing: 8) {
+                if settings.autoWindEnabled {
+                    Button {
+                        pendingAutomationDisable = .autoWind
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "wind")
+                                .font(.system(size: 10, weight: .medium))
+                            Text(String(format: "自动风力 %.0f℃→%.0f%%", settings.autoWindTriggerTemp, settings.autoWindTargetPower))
+                                .font(Theme.number(11, .medium))
+                            Image(systemName: "xmark")
+                                .font(.system(size: 8, weight: .bold))
+                                .opacity(0.6)
+                        }
+                        .foregroundStyle(Theme.fg2)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(Theme.fill))
+                    }
+                    .buttonStyle(.plain)
+                }
+                if settings.autoDropEnabled {
+                    let dropSummary: String = {
+                        var parts: [String] = []
+                        if settings.autoDropTemp > 0 { parts.append(String(format: "%.0f℃", settings.autoDropTemp)) }
+                        if settings.autoDropSeconds > 0 { parts.append(Format.clock(settings.autoDropSeconds)) }
+                        return parts.isEmpty ? "已开启" : parts.joined(separator: " / ")
+                    }()
+                    Button {
+                        pendingAutomationDisable = .autoDrop
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "bolt.fill")
+                                .font(.system(size: 10, weight: .medium))
+                            Text("自动排豆 \(dropSummary)")
+                                .font(Theme.number(11, .medium))
+                            Image(systemName: "xmark")
+                                .font(.system(size: 8, weight: .bold))
+                                .opacity(0.7)
+                        }
+                        .foregroundStyle(Theme.accent)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(
+                            Capsule()
+                                .fill(Theme.accent.opacity(0.12))
+                                .overlay(Capsule().stroke(Theme.accent.opacity(0.35), lineWidth: 0.5))
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+                Spacer(minLength: 0)
             }
         }
     }
@@ -437,7 +757,7 @@ struct RoastView: View {
         VStack(alignment: .leading, spacing: 10) {
             curveAndRoRBar
             RoastChart(samples: central.samples,
-                       showsTarget: settings.showsTargetLine && central.selectedCurve == nil,
+                       showsTarget: central.rorTakeoverActive || (settings.showsTargetLine && central.selectedCurve == nil),
                        curve: central.selectedCurve,
                        events: central.events,
                        height: nil)
@@ -460,7 +780,7 @@ struct RoastView: View {
                     Text(central.followState == .active ? "跟随" : "曲线")
                         .font(Theme.text(11))
                         .foregroundStyle(central.followState == .active ? Theme.accent : Theme.fg3)
-                    Text(central.selectedCurve?.name ?? "选择 .alog")
+                    Text(central.selectedCurve?.name ?? "选择 / 编辑曲线")
                         .font(Theme.text(12, .medium))
                         .foregroundStyle(Theme.fg)
                         .lineLimit(1)
@@ -473,34 +793,38 @@ struct RoastView: View {
             }
             .buttonStyle(PressFeedback())
 
+            Spacer(minLength: 4)
+
             if isReady {
                 Rectangle()
                     .fill(Theme.line2)
                     .frame(width: 0.5, height: 18)
 
-                HStack(spacing: 5) {
+                HStack(spacing: 6) {
                     Text("RoR")
                         .font(Theme.text(11))
                         .foregroundStyle(central.rorTakeoverActive ? Theme.accent : Theme.fg3)
                     Text(String(format: "%.1f", central.targetRoR))
                         .font(Theme.number(12, .semibold))
                         .foregroundStyle(Theme.fg)
-                    Button { central.adjustTargetRoR(by: -0.5) } label: {
-                        Image(systemName: "minus")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(Theme.fg)
-                            .frame(width: 22, height: 22)
-                            .background(Circle().fill(Theme.fill))
+                    HStack(spacing: 4) {
+                        Button { central.adjustTargetRoR(by: -0.5) } label: {
+                            Image(systemName: "minus")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(Theme.fg)
+                                .frame(width: 28, height: 28)
+                                .background(Circle().fill(Theme.fill))
+                        }
+                        .buttonStyle(.plain)
+                        Button { central.adjustTargetRoR(by: 0.5) } label: {
+                            Image(systemName: "plus")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(Theme.fg)
+                                .frame(width: 28, height: 28)
+                                .background(Circle().fill(Theme.fill))
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
-                    Button { central.adjustTargetRoR(by: 0.5) } label: {
-                        Image(systemName: "plus")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(Theme.fg)
-                            .frame(width: 22, height: 22)
-                            .background(Circle().fill(Theme.fill))
-                    }
-                    .buttonStyle(.plain)
                     Button(central.rorTakeoverActive ? "退出" : "接管") {
                         if central.rorTakeoverActive {
                             central.stopRoRTakeover()
@@ -510,18 +834,17 @@ struct RoastView: View {
                     }
                     .font(Theme.text(11, .medium))
                     .foregroundStyle(central.rorTakeoverActive ? Theme.bg : Theme.fg)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 4)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
                     .background(Capsule().fill(central.rorTakeoverActive ? Theme.fg : Theme.fill))
                     .buttonStyle(PressFeedback())
                 }
                 .layoutPriority(1)
-            } else {
-                Spacer(minLength: 0)
             }
         }
+        .frame(maxWidth: .infinity)
         .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .padding(.vertical, 7)
         .background(RoundedRectangle(cornerRadius: Theme.corner, style: .continuous).fill(Theme.fill.opacity(0.55)))
     }
 
@@ -530,15 +853,25 @@ struct RoastView: View {
             Text(central.isScanning ? "正在搜索烘豆机…" : "还没有连接烘豆机")
                 .font(Theme.text(14, .medium))
                 .foregroundStyle(Theme.fg)
-            Text("连接后这里显示实时温度曲线")
+            Text("连接后这里显示实时温度曲线；离线也可先准备目标曲线")
                 .font(Theme.text(13))
                 .foregroundStyle(Theme.fg3)
-            CapsuleButton("连接烘豆机", style: .primary) {
-                showDevices = true
+                .multilineTextAlignment(.center)
+            HStack(spacing: 10) {
+                CapsuleButton("连接烘豆机", style: .primary) {
+                    showDevices = true
+                }
+                .frame(width: 132)
+                if !isWide {
+                    CapsuleButton("曲线库") {
+                        showCurves = true
+                    }
+                    .frame(width: 96)
+                }
             }
-            .frame(width: 140)
             .padding(.top, 6)
         }
+        .padding(.horizontal, 16)
         .frame(maxWidth: .infinity)
         .frame(height: 240)
         .background(RoundedRectangle(cornerRadius: Theme.corner, style: .continuous).fill(Theme.fill.opacity(0.5)))
@@ -587,13 +920,10 @@ struct RoastView: View {
     @ViewBuilder
     private var developmentLine: some View {
         if let firstCrack = record.firstCrack {
-            HStack(spacing: 14) {
+            HStack(spacing: 10) {
                 Text("一爆 \(Format.clock(firstCrack.second)) · \(Format.temp(firstCrack.beanTemp))℃")
-                if let development = record.developmentSeconds {
-                    Text("发展 \(Format.clock(development))")
-                }
-                if let percent = record.developmentPercent {
-                    Text(String(format: "发展率 %.1f%%", percent))
+                if let fcEnd = record.event(.firstCrackEnd) {
+                    Text("一爆末 \(Format.clock(fcEnd.second))")
                 }
             }
             .font(Theme.number(11))
@@ -609,14 +939,14 @@ struct RoastView: View {
                 CapsuleButton("启动", tint: sending("启动烘焙") ? Theme.accent : nil) {
                     central.startRoasting()
                 }
-                CapsuleButton("投豆", style: .primary, tint: sending("投豆") ? Theme.accent : nil) {
-                    central.charge()
+                CapsuleButton("投豆", style: central.isRecording ? .secondary : .primary, tint: sending("投豆") ? Theme.accent : nil) {
+                    triggerCharge()
                 }
-                CapsuleButton("排豆", tint: sending("排豆") ? Theme.accent : nil) {
-                    central.dropBeans()
+                CapsuleButton("排豆", style: central.isRecording ? .primary : .secondary, tint: sending("排豆") ? Theme.accent : nil) {
+                    triggerDrop()
                 }
                 CapsuleButton("停止", style: .danger, tint: sending("停止") ? Theme.accent : nil) {
-                    central.stopRoasting()
+                    triggerStop()
                 }
             }
             HStack(alignment: .top, spacing: 20) {
@@ -626,7 +956,7 @@ struct RoastView: View {
             feedbackLine
         }
         .erKeyboardDoneToolbar(visible: focusedPowerAddress != nil) {
-            focusedPowerAddress = nil
+            commitFocusedPower()
         }
         .padding(.horizontal, 16)
         .padding(.top, 8)
@@ -650,6 +980,8 @@ struct RoastView: View {
                 Text(name)
                 if minRaw > 0 {
                     Text("· 最低 \(String(format: "%.0f", Double(minRaw) / 10))%")
+                } else if address == RegisterMap.Address.firePower && (telemetry?.pidEnabled == true) {
+                    Text("· PID 闭环中")
                 }
             }
             .font(Theme.text(11))
@@ -658,7 +990,7 @@ struct RoastView: View {
                 stepButton("minus", enabled: canDecrease) {
                     central.adjust(address, name: name, byTenths: -stepTenths)
                 }
-                PowerField(address: address, name: name, value: value, focusedAddress: $focusedPowerAddress)
+                PowerField(address: address, name: name, value: value, focusedAddress: $focusedPowerAddress, commitToken: powerCommitToken)
                 stepButton("plus", enabled: canIncrease) {
                     central.adjust(address, name: name, byTenths: stepTenths)
                 }
@@ -715,12 +1047,14 @@ struct RoastView: View {
     }
 }
 
-/// 火力、风力的数值：点一下清空直接输入 0–100 的百分比，原值作为浅灰占位提示。
+/// 火力、风力的数值：点一下清空直接输入 0–100 的百分比，原值作为浅灰占位提示；
+/// 仅在按回车或点键盘「完成」时下发，失焦自动还原原值，防止敲一半误触空白下发错误火力。
 private struct PowerField: View {
     let address: Int
     let name: String
     let value: Double?
     var focusedAddress: FocusState<Int?>.Binding
+    let commitToken: Int
     @EnvironmentObject var central: ERoastCentral
     @State private var text = ""
 
@@ -744,11 +1078,14 @@ private struct PowerField: View {
             .foregroundStyle(Theme.fg)
             .frame(width: 50)
             .onSubmit(commit)
+            .onChange(of: commitToken) { _, _ in
+                if isFocused { commit() }
+            }
             .onChange(of: isFocused) { _, focused in
                 if focused {
                     text = ""
                 } else {
-                    commit()
+                    text = Self.display(central.commandedValue(at: address).map { Double($0) / 10 })
                 }
             }
             .onChange(of: value) { _, newValue in

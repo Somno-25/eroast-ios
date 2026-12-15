@@ -84,4 +84,39 @@ final class RoastAutomationTests: XCTestCase {
         let config = RoastAutomation.AutoDropConfig(enabled: true, triggerSeconds: 300, triggerTemp: 200)
         XCTAssertNil(auto.evaluateAutoDrop(config: config, second: 400, beanTemp: 215, alreadyDropped: true))
     }
+
+    func testAutoWindClampsToHardwareMinWindFloor() {
+        var auto = RoastAutomation()
+        let config = RoastAutomation.AutoWindConfig(
+            enabled: true,
+            triggerTemp: 150,
+            startPower: 30,
+            targetPower: 40
+        )
+        // 硬件 R28 最低风力 50% (500)：自动风力应钳制到 500，避免设备钳位后引发 2 秒无效重试
+        XCTAssertEqual(
+            auto.evaluateAutoWind(config: config, second: 1, beanTemp: 120, currentWindRaw: 600, minWindRaw: 500),
+            500
+        )
+        XCTAssertNil(
+            auto.evaluateAutoWind(config: config, second: 3, beanTemp: 125, currentWindRaw: 500, minWindRaw: 500)
+        )
+    }
+
+    func testAutoDropRetriesAfterWriteFailureWithCooldown() {
+        var auto = RoastAutomation()
+        let config = RoastAutomation.AutoDropConfig(enabled: true, triggerSeconds: 0, triggerTemp: 210)
+
+        XCTAssertEqual(
+            auto.evaluateAutoDrop(config: config, second: 500, beanTemp: 210.5, alreadyDropped: false),
+            .temperature(210.5)
+        )
+        // 模拟蓝牙瞬时超时：解锁并在 2 秒冷却后重试
+        auto.noteAutoDropFailed(at: 500)
+        XCTAssertNil(auto.evaluateAutoDrop(config: config, second: 501, beanTemp: 211.0, alreadyDropped: false))
+        XCTAssertEqual(
+            auto.evaluateAutoDrop(config: config, second: 502, beanTemp: 211.5, alreadyDropped: false),
+            .temperature(211.5)
+        )
+    }
 }
