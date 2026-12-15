@@ -12,17 +12,27 @@
       "localizedDescription": "通过低功耗蓝牙读取 E-Meter 烘豆机的温度、计时、火力和风力，实时画成曲线，自动记录每一锅并可标记脱水、一爆、二爆与出豆，导出 Artisan .alog；支持导入 Artisan 曲线跟随、目标 RoR 接管与直控火风。",
       "iconURL": "https://raw.githubusercontent.com/Somno-25/eroast-ios/source/icon.png",
       "tintColor": "8C5A2B",
-      "version": "0.9.6",
-      "versionDate": "2026-12-15T16:21:47Z",
-      "versionDescription": "烘豆 ERoast 未签名 IPA（本地 WSL Release 编译，用 Sideloadly / 自签源安装；iPhone / iPad Universal 通用包）。",
-      "downloadURL": "https://github.com/Somno-25/eroast-ios/releases/download/v0.9.6/ERoast-v0.9.6-unsigned.ipa",
-      "size": 1459635,
+      "version": "0.9.7",
+      "versionDate": "2026-12-15T22:24:08Z",
+      "versionDescription": "更新：五视角全面加固与体验升级：烘焙中停止/排豆/二次投豆防误触确认、主屏新增目标温/温差 ΔT 与一爆后大号 DTR、断连 4s 延迟提示与红警保留最后读数、自动风力/排豆主屏状态徽章与失败重试、iPhone 离线曲线库入口与取消目标曲线、修复 RoastLanes O(N²) 渲染卡死与曲线编辑器窄窗黑屏/拖拽写盘抖动、MacUpdater 原子备份回滚与 Hub Token 迁入 Keychain。",
+      "downloadURL": "https://github.com/Somno-25/eroast-ios/releases/download/v0.9.7/ERoast-v0.9.7-unsigned.ipa",
+      "size": 1656268,
       "versions": [
+        {
+          "version": "0.9.7",
+          "buildVersion": "103",
+          "date": "2026-12-15T22:24:08Z",
+          "minOSVersion": "17.0",
+          "localizedDescription": "更新：五视角全面加固与体验升级：烘焙中停止/排豆/二次投豆防误触确认、主屏新增目标温/温差 ΔT 与一爆后大号 DTR、断连 4s 延迟提示与红警保留最后读数、自动风力/排豆主屏状态徽章与失败重试、iPhone 离线曲线库入口与取消目标曲线、修复 RoastLanes O(N²) 渲染卡死与曲线编辑器窄窗黑屏/拖拽写盘抖动、MacUpdater 原子备份回滚与 Hub Token 迁入 Keychain。",
+          "downloadURL": "https://github.com/Somno-25/eroast-ios/releases/download/v0.9.7/ERoast-v0.9.7-unsigned.ipa",
+          "size": 1656268
+        },
         {
           "version": "0.9.6",
           "buildVersion": "102",
           "date": "2026-12-15T16:21:47Z",
-          "localizedDescription": "烘豆 ERoast 未签名 IPA（本地 WSL Release 编译，用 Sideloadly / 自签源安装；iPhone / iPad Universal 通用包）。",
+          "minOSVersion": "17.0",
+          "localizedDescription": "更新：精简「设备」页：移除与主页重复的 4 格实时机况和冗余折叠层，已连接时直接展示设备主卡与可调节的机器参数（PID 与保护）",
           "downloadURL": "https://github.com/Somno-25/eroast-ios/releases/download/v0.9.6/ERoast-v0.9.6-unsigned.ipa",
           "size": 1459635
         },
@@ -30,7 +40,8 @@
           "version": "0.9.5",
           "buildVersion": "101",
           "date": "2026-12-15T16:16:55Z",
-          "localizedDescription": "烘豆 ERoast 未签名 IPA（本地 WSL Release 编译，用 Sideloadly / 自签源安装；iPhone / iPad Universal 通用包）。",
+          "minOSVersion": "17.0",
+          "localizedDescription": "更新：将机器参数（PID P/I/D/周期、风力延迟、R28 最低风力保护与 R29 热端功率上限）从设置页整体迁入「设备」页，所有硬件状态与寄存器调节集中在一处",
           "downloadURL": "https://github.com/Somno-25/eroast-ios/releases/download/v0.9.5/ERoast-v0.9.5-unsigned.ipa",
           "size": 1471763
         },
@@ -38,7 +49,8 @@
           "version": "0.9.4",
           "buildVersion": "100",
           "date": "2026-12-15T16:11:49Z",
-          "localizedDescription": "烘豆 ERoast 未签名 IPA（本地 WSL Release 编译，用 Sideloadly / 自签源安装；iPhone / iPad Universal 通用包）。",
+          "minOSVersion": "17.0",
+          "localizedDescription": "更新：1) macOS 应用内更新改为直接后台挂载 .dmg 提取替换，彻底去掉冗余 .zip，并修复设置 Sheet 拦截自动退出的卡死问题；2) 设备页移除日志入口，设置内独立诊断页更名为「应用日志」",
           "downloadURL": "https://github.com/Somno-25/eroast-ios/releases/download/v0.9.4/ERoast-v0.9.4-unsigned.ipa",
           "size": 1462994
         },
@@ -46,7 +58,8 @@
           "version": "0.9.3",
           "buildVersion": "99",
           "date": "2026-12-15T16:04:53Z",
-          "localizedDescription": "烘豆 ERoast 未签名 IPA（本地 WSL Release 编译，用 Sideloadly / 自签源安装；iPhone / iPad Universal 通用包）。",
+          "minOSVersion": "17.0",
+          "localizedDescription": "更新：重构「设备」面板为硬件状态卡：已连接时展示实时豆温/火风/控温模式/最低风力保护 2×2 快览、PID 与蓝牙通道摘要，底部集成启动自动重连开关与独立「连接诊断」直达入口；同步收紧 macOS 弹窗尺寸",
           "downloadURL": "https://github.com/Somno-25/eroast-ios/releases/download/v0.9.3/ERoast-v0.9.3-unsigned.ipa",
           "size": 1466338
         },
@@ -54,17 +67,10 @@
           "version": "0.9.2",
           "buildVersion": "98",
           "date": "2026-12-15T15:50:17Z",
-          "localizedDescription": "烘豆 ERoast 未签名 IPA（本地 WSL Release 编译，用 Sideloadly / 自签源安装；iPhone / iPad Universal 通用包）。",
+          "minOSVersion": "17.0",
+          "localizedDescription": "更新：1) 加固 macOS/iOS 蓝牙通知通道：同时订阅 FFF1+FFF2 全部通知特征、断开前主动关闭 CCCD 订阅防 macOS 缓存失效、新增 4 秒无回包自动重刷通知与备用写特征自愈；2) 将「连接诊断」从设备页彻底拆分到独立页面（顶部 4 格健康概览 + 一键复制诊断报告 + 事件日志/底层报文两栏切换）；3) 界面默认隐藏 build 号，仅展示干净版本号 v0.9.2",
           "downloadURL": "https://github.com/Somno-25/eroast-ios/releases/download/v0.9.2/ERoast-v0.9.2-unsigned.ipa",
           "size": 1436682
-        },
-        {
-          "version": "0.9.1",
-          "buildVersion": "97",
-          "date": "2026-12-15T15:35:47Z",
-          "localizedDescription": "烘豆 ERoast 未签名 IPA（本地 WSL Release 编译，用 Sideloadly / 自签源安装；iPhone / iPad Universal 通用包）。",
-          "downloadURL": "https://github.com/Somno-25/eroast-ios/releases/download/v0.9.1/ERoast-v0.9.1-unsigned.ipa",
-          "size": 1405711
         }
       ]
     }
