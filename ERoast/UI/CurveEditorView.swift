@@ -320,6 +320,7 @@ struct CurveEditorView: View {
 
             HStack(spacing: 6) {
                 TextField("曲线名称", text: $name)
+                    .textFieldStyle(.plain)
                     .font(Theme.text(14, .semibold))
                     .foregroundStyle(Theme.fg)
                     .focused($focusedField, equals: .name)
@@ -1161,6 +1162,7 @@ struct CurveEditorView: View {
                         refreshExportURL()
                     }
                     TextField("分:秒", text: $timeInputText)
+                        .textFieldStyle(.plain)
                         .focused($focusedField, equals: .nodeTime)
                         .disabled(isStart || sel == nil)
                         .erKeyboardNumbersAndPunctuation()
@@ -1198,6 +1200,7 @@ struct CurveEditorView: View {
                         refreshExportURL()
                     }
                     TextField("℃", text: $tempInputText)
+                        .textFieldStyle(.plain)
                         .focused($focusedField, equals: .nodeTemp)
                         .disabled(sel == nil)
                         .erKeyboardDecimal()

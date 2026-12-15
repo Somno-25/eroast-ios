@@ -116,7 +116,7 @@ struct RoastView: View {
 
             // 右侧全高控制栏（右手区操作绝不遮挡曲线）
             wideControlRail
-                .frame(width: 312)
+                .frame(width: 332)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .erKeyboardDoneToolbar(visible: focusedPowerAddress != nil) {
@@ -127,7 +127,7 @@ struct RoastView: View {
     private var wideControlRail: some View {
         let telemetry = telemetry
         return VStack(alignment: .leading, spacing: 14) {
-            // 顶部大号豆温 + 右侧计时 / PID / RoR
+            // 顶部大号豆温 + 右侧计时 / PID / RoR（严格单行不折行）
             HStack(alignment: .bottom, spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("实时豆温")
@@ -135,11 +135,15 @@ struct RoastView: View {
                         .foregroundStyle(Theme.fg3)
                     HStack(alignment: .firstTextBaseline, spacing: 3) {
                         Text(Format.temp(telemetry?.beanTemp))
-                            .font(Theme.number(48, .light))
+                            .font(Theme.number(42, .light))
                             .foregroundStyle(Theme.fg)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                            .fixedSize(horizontal: true, vertical: false)
                         Text("℃")
                             .font(Theme.text(15))
                             .foregroundStyle(Theme.fg3)
+                            .fixedSize()
                     }
                 }
                 Spacer(minLength: 6)
@@ -147,11 +151,15 @@ struct RoastView: View {
                     Text(central.isRecording ? Format.clock(telemetry?.seconds) : "--:--")
                         .font(Theme.number(22, .medium))
                         .foregroundStyle(central.isRecording ? Theme.fg : Theme.fg3)
-                    HStack(spacing: 6) {
+                        .lineLimit(1)
+                        .fixedSize()
+                    HStack(spacing: 5) {
                         if isReady { pidBadge }
                         Text(rorText)
                             .font(Theme.number(12, .medium))
                             .foregroundStyle(Theme.fg2)
+                            .lineLimit(1)
+                            .fixedSize()
                     }
                 }
             }
@@ -733,6 +741,7 @@ private struct PowerField: View {
 
     var body: some View {
         TextField(placeholder, text: $text)
+            .textFieldStyle(.plain)
             .erKeyboardDecimal()
             .focused(focusedAddress, equals: address)
             .multilineTextAlignment(.center)
