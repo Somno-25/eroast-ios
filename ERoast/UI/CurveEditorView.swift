@@ -201,6 +201,14 @@ struct CurveEditorView: View {
             // 用短边判定紧凑态：iPhone 无论横竖恒为 true、iPad/Mac 恒为 false，彻底杜绝旋转中途拆建右侧栏产生重影
             let isCompactHeight = min(geo.size.width, geo.size.height) < 480
             let isLandscape = geo.size.width > geo.size.height
+            // 仅在 iPhone 强制竖转横的瞬间隐藏过渡，绝不遮蔽 iPad 竖屏/分屏或 macOS 窄窗
+            let hideWhilePhoneRotates: Bool = {
+                #if os(iOS)
+                return UIDevice.current.userInterfaceIdiom == .phone && !isLandscape
+                #else
+                return false
+                #endif
+            }()
 
             ZStack {
                 Theme.bg.ignoresSafeArea()
@@ -220,7 +228,7 @@ struct CurveEditorView: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .opacity(isLandscape ? 1 : 0)
+                .opacity(hideWhilePhoneRotates ? 0 : 1)
 
                 // 独立的横屏参考/模板浮层选择器：不依赖系统 UIMenu，彻底杜绝滚动闪回顶部
                 if showReferencePicker {

@@ -75,19 +75,24 @@ struct RoastCurve: Codable, Equatable, Identifiable {
 
     /// 用一锅的记录生成曲线（取豆温）
     static func from(record: RoastRecord) -> RoastCurve {
+        let validSamples = record.samples
+            .filter { $0.second >= 0 && $0.beanTemp.isFinite }
+            .sorted { $0.second < $1.second }
         var temperatures = [Double]()
-        temperatures.reserveCapacity(record.durationSeconds + 1)
-        var index = 0
-        for second in 0...record.durationSeconds {
-            while index < record.samples.count, record.samples[index].second < second {
-                index += 1
-            }
-            if index < record.samples.count, record.samples[index].second == second {
-                temperatures.append(record.samples[index].beanTemp)
-            } else if let last = temperatures.last {
-                temperatures.append(last)
-            } else if let first = record.samples.first {
-                temperatures.append(first.beanTemp)
+        if let maxSecond = validSamples.last?.second {
+            temperatures.reserveCapacity(maxSecond + 1)
+            var index = 0
+            for second in 0...maxSecond {
+                while index < validSamples.count, validSamples[index].second < second {
+                    index += 1
+                }
+                if index < validSamples.count, validSamples[index].second == second {
+                    temperatures.append(validSamples[index].beanTemp)
+                } else if let last = temperatures.last {
+                    temperatures.append(last)
+                } else if let first = validSamples.first {
+                    temperatures.append(first.beanTemp)
+                }
             }
         }
         return RoastCurve(
@@ -95,7 +100,7 @@ struct RoastCurve: Codable, Equatable, Identifiable {
             createdAt: Date(),
             beanName: record.beanName,
             temperatures: temperatures,
-            markers: record.events.map { Marker(second: $0.second, label: $0.kind.label) }
+            markers: record.events.filter { $0.second >= 0 }.map { Marker(second: $0.second, label: $0.kind.label) }
         )
     }
 }
@@ -138,13 +143,18 @@ enum AlogReader {
         guard let object = parse(text) as? [String: Any] else {
             throw ReaderError.notDictionary
         }
+        let isFahrenheit = (object["mode"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .uppercased() == "F"
         let rawValues = (object["temp2"] as? [Any]) ?? (object["bt"] as? [Any]) ?? []
         let rawTimesAny = object["timex"] as? [Any]
         let hasAlignedTimes = rawTimesAny?.count == rawValues.count
 
         var rawTemps: [Double] = []
         var rawTimes: [Double] = []
+        var validRawIndices: [Int] = []
         rawTemps.reserveCapacity(rawValues.count)
+        validRawIndices.reserveCapacity(rawValues.count)
         if hasAlignedTimes { rawTimes.reserveCapacity(rawValues.count) }
 
         for index in rawValues.indices {
@@ -156,9 +166,11 @@ enum AlogReader {
             } else {
                 parsedTemp = nil
             }
-            guard let temp = parsedTemp else { continue }
-            rawTemps.append(temp)
-            if hasAlignedTimes, let time = (rawTimesAny?[index] as? NSNumber)?.doubleValue {
+            guard let temp = parsedTemp, temp.isFinite else { continue }
+            let celsius = isFahrenheit ? (temp - 32.0) * 5.0 / 9.0 : temp
+            rawTemps.append(celsius)
+            validRawIndices.append(index)
+            if hasAlignedTimes, let time = (rawTimesAny?[index] as? NSNumber)?.doubleValue, time.isFinite {
                 rawTimes.append(time)
             }
         }
@@ -167,18 +179,33 @@ enum AlogReader {
         let alignedTimes = rawTimes.count == rawTemps.count ? rawTimes : []
 
         // Artisan 的 timeindex = [CHARGE, DRY, FCs, FCe, SCs, SCe, DROP, COOL]。
-        // 真实 .alog 常在投豆前含预热段、出豆后含冷却段，需要按 CHARGE…DROP 切片并把投豆对齐到 0 秒。
-        let timeindex = (object["timeindex"] as? [Any])?.compactMap { ($0 as? NSNumber)?.intValue } ?? []
+        // 若 rawValues 中存在 null/NaN 被跳过，将原始下标映射到清洗后的有效下标，防止事件与切片偏移。
+        let rawTimeindex = (object["timeindex"] as? [Any])?.compactMap { ($0 as? NSNumber)?.intValue } ?? []
+        func mappedIndexAtOrAfter(_ rawIdx: Int) -> Int? {
+            guard rawIdx >= 0 else { return nil }
+            return validRawIndices.firstIndex(where: { $0 >= rawIdx })
+        }
+        func mappedIndexAtOrBefore(_ rawIdx: Int) -> Int? {
+            guard rawIdx >= 0 else { return nil }
+            return validRawIndices.lastIndex(where: { $0 <= rawIdx })
+        }
+
         let chargeIndex: Int = {
-            guard let idx = timeindex.first, idx >= 0, idx < rawTemps.count else { return 0 }
-            return idx
+            guard let rawIdx = rawTimeindex.first, let mapped = mappedIndexAtOrAfter(rawIdx) else { return 0 }
+            return mapped
         }()
         let dropIndex: Int = {
-            guard timeindex.count > 6 else { return rawTemps.count - 1 }
-            let idx = timeindex[6]
-            guard idx > chargeIndex, idx < rawTemps.count else { return rawTemps.count - 1 }
-            return idx
+            guard rawTimeindex.count > 6,
+                  let mapped = mappedIndexAtOrBefore(rawTimeindex[6]),
+                  mapped > chargeIndex else { return rawTemps.count - 1 }
+            return mapped
         }()
+        let timeindex: [Int] = rawTimeindex.enumerated().map { slot, rawIdx in
+            if slot == 0 { return chargeIndex }
+            if slot == 6 { return dropIndex }
+            guard rawIdx > 0 else { return 0 }
+            return mappedIndexAtOrAfter(rawIdx) ?? -1
+        }
 
         let slicedTemps = Array(rawTemps[chargeIndex...dropIndex])
         let chargeTime: Double = alignedTimes.isEmpty ? Double(chargeIndex) : alignedTimes[chargeIndex]
@@ -384,7 +411,18 @@ enum AlogReader {
 enum AlogWriter {
     static let samplingInterval = 1
 
+    private static func safeRoundedTenth(_ value: Double) -> Double {
+        guard value.isFinite else { return 0 }
+        return (value * 10).rounded() / 10
+    }
+
+    private static func safeFinite(_ value: Double?) -> Double {
+        guard let value, value.isFinite else { return 0 }
+        return value
+    }
+
     static func data(for record: RoastRecord) throws -> Data {
+        let duration = max(0, record.durationSeconds)
         var object: [String: Any] = [
             "recording_version": "3.0.2",
             "version": "3.0.2",
@@ -392,7 +430,7 @@ enum AlogWriter {
             "title": record.beanName.isEmpty ? "烘豆记录 \(Format.isoDate(record.startedAt))" : record.beanName,
             "beans": record.beanName,
             "roastertype": record.deviceName.isEmpty ? "E-Meter" : record.deviceName,
-            "weight": [record.weightInGrams ?? 0, record.weightOutGrams ?? 0, "g"],
+            "weight": [safeFinite(record.weightInGrams), safeFinite(record.weightOutGrams), "g"],
             "roastdate": Format.artisanDate(record.startedAt),
             "roastisodate": Format.isoDate(record.startedAt),
             "roasttime": Format.clockOfDay(record.startedAt),
@@ -400,7 +438,7 @@ enum AlogWriter {
             "roasttzoffset": TimeZone.current.secondsFromGMT(for: record.startedAt),
             "samplinginterval": samplingInterval,
             "xmin": 0,
-            "xmax": record.durationSeconds,
+            "xmax": duration,
             "ymin": 0,
             "ymax": 300,
             "zmin": 0,
@@ -414,18 +452,23 @@ enum AlogWriter {
         var times: [Double] = []
         var targets: [Double] = []
         var beans: [Double] = []
-        var index = 0
-        for second in 0...record.durationSeconds {
-            while index < record.samples.count, record.samples[index].second < second {
-                index += 1
-            }
-            if index < record.samples.count, record.samples[index].second == second {
-                let sample = record.samples[index]
-                if let target = sample.targetTemp { lastTarget = target }
-                times.append(Double(second))
-                // temp1 在 Artisan 里是风温；这里没有风温探头，放目标温度，方便对照
-                targets.append((lastTarget * 10).rounded() / 10)
-                beans.append((sample.beanTemp * 10).rounded() / 10)
+        let validSamples = record.samples
+            .filter { $0.second >= 0 && $0.beanTemp.isFinite }
+            .sorted { $0.second < $1.second }
+        if !validSamples.isEmpty {
+            var index = 0
+            for second in 0...duration {
+                while index < validSamples.count, validSamples[index].second < second {
+                    index += 1
+                }
+                if index < validSamples.count, validSamples[index].second == second {
+                    let sample = validSamples[index]
+                    if let target = sample.targetTemp, target.isFinite { lastTarget = target }
+                    times.append(Double(second))
+                    // temp1 在 Artisan 里是风温；这里没有风温探头，放目标温度，方便对照
+                    targets.append(safeRoundedTenth(lastTarget))
+                    beans.append(safeRoundedTenth(sample.beanTemp))
+                }
             }
         }
         object["timex"] = times
@@ -433,29 +476,29 @@ enum AlogWriter {
         object["temp2"] = beans
 
         var computed: [String: Any] = [
-            "CHARGE_BT": record.samples.first?.beanTemp ?? 0,
-            "DROP_time": record.durationSeconds,
+            "CHARGE_BT": safeFinite(validSamples.first?.beanTemp),
+            "DROP_time": duration,
             "DROP_ET": targets.last ?? 0,
-            "DROP_BT": record.dropTemperature ?? 0,
-            "totaltime": record.durationSeconds,
-            "weightin": record.weightInGrams ?? 0,
-            "weightout": record.weightOutGrams ?? 0,
-            "weight_loss": record.weightLossPercent.map { ($0 * 10).rounded() / 10 } ?? 0,
+            "DROP_BT": safeFinite(record.dropTemperature),
+            "totaltime": duration,
+            "weightin": safeFinite(record.weightInGrams),
+            "weightout": safeFinite(record.weightOutGrams),
+            "weight_loss": record.weightLossPercent.map(safeRoundedTenth) ?? 0,
         ]
         for (key, kind) in [("DRY", RoastEventKind.drying), ("FCs", .firstCrack), ("FCe", .firstCrackEnd), ("SCs", .secondCrack)] {
             if let event = record.event(kind) {
-                computed["\(key)_time"] = event.second
-                computed["\(key)_BT"] = (event.beanTemp * 10).rounded() / 10
+                computed["\(key)_time"] = max(0, event.second)
+                computed["\(key)_BT"] = safeRoundedTenth(event.beanTemp)
             }
         }
         if let dry = record.event(.drying) {
-            computed["dryphasetime"] = dry.second
+            computed["dryphasetime"] = max(0, dry.second)
         }
         if let dry = record.event(.drying), let firstCrack = record.firstCrack {
             computed["midphasetime"] = max(0, firstCrack.second - dry.second)
         }
         if let firstCrack = record.firstCrack {
-            computed["finishphasetime"] = max(0, record.durationSeconds - firstCrack.second)
+            computed["finishphasetime"] = max(0, duration - firstCrack.second)
         }
         object["computed"] = computed
         for (key, value) in computed {
@@ -463,7 +506,7 @@ enum AlogWriter {
         }
 
         // 事件标记：Artisan 的 specialevents
-        object["specialevents"] = record.events.map { $0.second }
+        object["specialevents"] = record.events.map { max(0, $0.second) }
         object["specialeventstype"] = record.events.map { _ in 0 }
         object["specialeventsvalue"] = record.events.map { _ in 0 }
         object["specialeventsStrings"] = record.events.map { $0.kind.label }
@@ -476,7 +519,7 @@ enum AlogWriter {
         let count = curve.temperatures.count
         let duration = curve.durationSeconds
         let times = (0..<count).map { Double($0) }
-        let temps = curve.temperatures.map { ($0 * 10).rounded() / 10 }
+        let temps = curve.temperatures.map(safeRoundedTenth)
         let title = curve.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? "目标曲线 \(Format.isoDate(curve.createdAt))"
             : curve.name

@@ -131,4 +131,45 @@ final class AlogTests: XCTestCase {
             XCTAssertEqual(error as? AlogReader.ReaderError, .notText)
         }
     }
+
+    func testConvertsFahrenheitModeToCelsius() throws {
+        let text = """
+        {"mode": "F", "beans": "US Profile", "timex": [0, 1], "temp2": [392.0, 410.0]}
+        """
+        let imported = try AlogReader.read(text)
+        XCTAssertEqual(imported.beanTemperatures.count, 2)
+        XCTAssertEqual(imported.beanTemperatures[0], 200.0, accuracy: 0.01)
+        XCTAssertEqual(imported.beanTemperatures[1], 210.0, accuracy: 0.01)
+    }
+
+    func testSkipsNullAndNonFiniteValuesWithoutShiftingTimeindex() throws {
+        // 原始下标 1(null)、2("nan") 被过滤后，CHARGE(raw 3, t=30)、DRY(raw 4, t=40)、DROP(raw 5, t=50) 仍应精确对齐
+        let text = """
+        {
+          "beans": "缺值对齐",
+          "timex": [0, 10, 20, 30, 40, 50],
+          "temp2": [100, null, "nan", 150, 185, 208],
+          "timeindex": [3, 4, 0, 0, 0, 0, 5, 0]
+        }
+        """
+        let imported = try AlogReader.read(text)
+        XCTAssertEqual(imported.beanTemperatures.count, 21)
+        XCTAssertEqual(imported.beanTemperatures.first ?? 0, 150, accuracy: 0.01)
+        XCTAssertEqual(imported.beanTemperatures.last ?? 0, 208, accuracy: 0.01)
+        XCTAssertEqual(imported.markers.map(\.label), ["脱水", "出豆"])
+        XCTAssertEqual(imported.markers.map(\.second), [10, 20])
+    }
+
+    func testWriterHandlesEmptyAndNonFiniteRecordsSafely() throws {
+        let empty = RoastRecord(startedAt: Date(timeIntervalSince1970: 1_700_000_000), deviceName: "E-Meter", beanName: "空记录")
+        let emptyData = try AlogWriter.data(for: empty)
+        XCTAssertFalse(emptyData.isEmpty)
+        XCTAssertTrue(RoastCurve.from(record: empty).temperatures.isEmpty)
+
+        let badCurve = RoastCurve(name: "脏值", temperatures: [150, .nan, .infinity, 200])
+        let curveData = try AlogWriter.data(for: badCurve)
+        let parsed = try XCTUnwrap(JSONSerialization.jsonObject(with: curveData) as? [String: Any])
+        let temps = try XCTUnwrap(parsed["temp2"] as? [Double])
+        XCTAssertEqual(temps, [150, 0, 0, 200])
+    }
 }

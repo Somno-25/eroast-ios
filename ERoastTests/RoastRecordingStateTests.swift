@@ -41,6 +41,58 @@ final class RoastRecordingStateTests: XCTestCase {
         XCTAssertEqual(state.samples.count, 11)
     }
 
+    func testBackgroundSuspendOver180sResumesWhenWallClockAdvances() {
+        var state = RoastRecordingState()
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        state.startNewRoast(at: 0, now: start, curveID: nil, confirmed: true)
+
+        _ = state.consume(
+            second: 100, beanTemp: 155, targetTemp: 160,
+            firePower: 60, windPower: 65, isHeating: true,
+            now: start.addingTimeInterval(100), defaultCurveID: nil
+        )
+        XCTAssertEqual(state.samples.last?.second, 100)
+
+        // 模拟 iOS 后台挂起 250 秒后恢复前台：墙钟与设备计时同步推进，不得永久冻死
+        let resumed = state.consume(
+            second: 350, beanTemp: 198, targetTemp: 200,
+            firePower: 50, windPower: 70, isHeating: true,
+            now: start.addingTimeInterval(350), defaultCurveID: nil
+        )
+        XCTAssertFalse(resumed.ignoredImplausibleJump)
+        XCTAssertTrue(resumed.appendedSample)
+        XCTAssertEqual(state.lastObservedSecond, 350)
+        XCTAssertEqual(state.samples.last?.second, 350)
+    }
+
+    func testConsecutiveFramesConfirmLegitimateForwardJump() {
+        var state = RoastRecordingState()
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        state.startNewRoast(at: 0, now: start, curveID: nil, confirmed: true)
+        _ = state.consume(
+            second: 10, beanTemp: 140, targetTemp: nil,
+            firePower: 60, windPower: 60, isHeating: true,
+            now: start.addingTimeInterval(10), defaultCurveID: nil
+        )
+
+        // 即使墙钟未推进，连续两帧单调递增（350 → 351）也应确认为真实时间推进
+        let first = state.consume(
+            second: 350, beanTemp: 190, targetTemp: nil,
+            firePower: 60, windPower: 60, isHeating: true,
+            now: start.addingTimeInterval(11), defaultCurveID: nil
+        )
+        XCTAssertTrue(first.ignoredImplausibleJump)
+
+        let second = state.consume(
+            second: 351, beanTemp: 190.5, targetTemp: nil,
+            firePower: 60, windPower: 60, isHeating: true,
+            now: start.addingTimeInterval(12), defaultCurveID: nil
+        )
+        XCTAssertFalse(second.ignoredImplausibleJump)
+        XCTAssertTrue(second.appendedSample)
+        XCTAssertEqual(state.lastObservedSecond, 351)
+    }
+
     func testClockRewindAfterConfirmedRoastReturnsSnapshotWithoutExclusivityConflict() {
         // 用类属性持有 struct 状态机，模拟 ERoastCentral.recording 的运行时独占访问检查
         final class Holder {

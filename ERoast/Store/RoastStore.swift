@@ -5,6 +5,7 @@ import Foundation
 @MainActor
 final class FileStore<Item: Codable & Identifiable>: ObservableObject where Item.ID == UUID {
     @Published private(set) var items: [Item] = []
+    @Published private(set) var lastError: String?
 
     private let directory: URL
     /// 新的排在前面
@@ -29,30 +30,61 @@ final class FileStore<Item: Codable & Identifiable>: ObservableObject where Item
 
     func load() {
         let manager = FileManager.default
-        try? manager.createDirectory(at: directory, withIntermediateDirectories: true)
-        let files = (try? manager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+        do {
+            try manager.createDirectory(at: directory, withIntermediateDirectories: true)
+        } catch {
+            lastError = "创建数据目录失败：\(error.localizedDescription)"
+        }
+        let files: [URL]
+        do {
+            files = try manager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        } catch {
+            lastError = "读取数据目录失败：\(error.localizedDescription)"
+            items = []
+            return
+        }
         let decoder = JSONDecoder()
         // 与写入时的日期格式保持一致
         decoder.dateDecodingStrategy = .iso8601
-        items = files
-            .filter { $0.pathExtension == "json" }
-            .compactMap { try? decoder.decode(Item.self, from: Data(contentsOf: $0)) }
-            .sorted(by: isNewer)
+        var loaded: [Item] = []
+        var corruptedCount = 0
+        for file in files where file.pathExtension == "json" {
+            do {
+                let data = try Data(contentsOf: file)
+                loaded.append(try decoder.decode(Item.self, from: data))
+            } catch {
+                corruptedCount += 1
+            }
+        }
+        if corruptedCount > 0 {
+            lastError = "有 \(corruptedCount) 份数据文件损坏未能加载"
+        } else {
+            lastError = nil
+        }
+        items = loaded.sorted(by: isNewer)
     }
 
-    /// 有同样 id 的就替换，否则加到最前面
+    /// 有同样 id 的就替换，否则插入并维持 `isNewer` 排序不变量
     func upsert(_ item: Item) {
         if let index = items.firstIndex(where: { $0.id == item.id }) {
             items[index] = item
         } else {
-            items.insert(item, at: 0)
+            items.append(item)
         }
+        items.sort(by: isNewer)
         write(item)
     }
 
     func remove(_ item: Item) {
         items.removeAll { $0.id == item.id }
-        try? FileManager.default.removeItem(at: url(for: item.id))
+        let fileURL = url(for: item.id)
+        guard FileManager.default.fileExists(atPath: fileURL.path) else { return }
+        do {
+            try FileManager.default.removeItem(at: fileURL)
+            lastError = nil
+        } catch {
+            lastError = "删除本地文件失败：\(error.localizedDescription)"
+        }
     }
 
     func item(with id: UUID) -> Item? {
@@ -62,8 +94,14 @@ final class FileStore<Item: Codable & Identifiable>: ObservableObject where Item
     private func write(_ item: Item) {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
-        guard let data = try? encoder.encode(item) else { return }
-        try? data.write(to: url(for: item.id), options: .atomic)
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let data = try encoder.encode(item)
+            try data.write(to: url(for: item.id), options: .atomic)
+            lastError = nil
+        } catch {
+            lastError = "写入本地文件失败：\(error.localizedDescription)"
+        }
     }
 }
 
@@ -91,6 +129,7 @@ final class RoastStore: ObservableObject {
     }
 
     var roasts: [RoastRecord] { files.items }
+    var lastError: String? { files.lastError }
 
     func item(with id: UUID) -> RoastRecord? { files.item(with: id) }
 
@@ -156,6 +195,7 @@ final class CurveStore: ObservableObject {
     }
 
     var curves: [RoastCurve] { files.items }
+    var lastError: String? { files.lastError }
 
     func upsert(_ curve: RoastCurve) { files.upsert(curve) }
     func remove(_ curve: RoastCurve) { files.remove(curve) }

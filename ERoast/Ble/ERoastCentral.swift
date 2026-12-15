@@ -192,6 +192,7 @@ final class ERoastCentral: NSObject, ObservableObject {
     private var automation = RoastAutomation()
     private let liveActivity = RoastActivityController()
     private var hubSyncedRecordID: UUID?
+    private var hubSyncingRecordID: UUID?
 
     private var wantsConnection = false
     private var autoScan = false
@@ -476,6 +477,8 @@ final class ERoastCentral: NSObject, ObservableObject {
         diagnostics.channelSummary = ""
         lastDataAt = nil
         didAttemptNotifyRecovery = false
+        commandValues.removeAll()
+        pendingTargetWrites = 0
         registers.removeAll()
         diagnostics.registers.removeAll()
         telemetry = nil
@@ -712,17 +715,24 @@ final class ERoastCentral: NSObject, ObservableObject {
             existing: roasts.item(with: snapshot.recordID)
         )
         roasts.upsert(record)
-        // 一锅结束时，如果配置了 Cloudflare Hub 且开启自动同步，则在后台上传一份（同锅不重复上传）
+        // 一锅结束时，如果配置了 Cloudflare Hub 且开启自动同步，则在后台上传一份（成功后再标记已同步，失败可重试）
         if finished,
            hubSyncedRecordID != record.id,
+           hubSyncingRecordID != record.id,
            settings.hubAutoSync,
            !settings.hubURL.trimmingCharacters(in: .whitespaces).isEmpty {
-            hubSyncedRecordID = record.id
+            hubSyncingRecordID = record.id
             let baseURL = settings.hubURL
             let token = settings.hubToken
             Task { @MainActor [weak self] in
+                defer {
+                    if self?.hubSyncingRecordID == record.id {
+                        self?.hubSyncingRecordID = nil
+                    }
+                }
                 do {
                     try await HubSync.upload(record, baseURL: baseURL, token: token)
+                    self?.hubSyncedRecordID = record.id
                     self?.appendLog("已自动同步本锅记录到云端 Hub")
                 } catch {
                     self?.appendLog("自动同步云端 Hub 失败：\(error.localizedDescription)")
@@ -891,7 +901,7 @@ final class ERoastCentral: NSObject, ObservableObject {
         if next == base {
             if address == RegisterMap.Address.windPower, minRaw > 0, delta < 0 {
                 requestConfigRefresh()
-                showFeedback(.failed, "风力已达最低风力 \(String(format: "%.0f", Double(minRaw) / 10)) %（可在设置 → 机器参数调低）")
+                showFeedback(.failed, "风力已达最低风力 \(String(format: "%.0f", Double(minRaw) / 10)) %（可在「设备」→ 机器参数调低）")
             } else {
                 note("\(name)已是 \(String(format: "%.1f", Double(next) / 10)) %，没有变化")
             }
@@ -922,7 +932,7 @@ final class ERoastCentral: NSObject, ObservableObject {
         let minRaw = (address == RegisterMap.Address.windPower) ? effectiveMinWindRaw : 0
         if address == RegisterMap.Address.windPower, minRaw > 0, raw < minRaw {
             requestConfigRefresh()
-            showFeedback(.failed, "风力不能低于机器最低风力 \(String(format: "%.0f", Double(minRaw) / 10)) %（可在设置 → 机器参数调低）")
+            showFeedback(.failed, "风力不能低于机器最低风力 \(String(format: "%.0f", Double(minRaw) / 10)) %（可在「设备」→ 机器参数调低）")
             return
         }
         let base = commandedValue(at: address)
@@ -1233,7 +1243,7 @@ final class ERoastCentral: NSObject, ObservableObject {
                 }
             }
             if case .targetTemperature = command {
-                self.pendingTargetWrites -= 1
+                self.pendingTargetWrites = max(0, self.pendingTargetWrites - 1)
             }
         }
     }
@@ -2007,7 +2017,8 @@ extension ERoastCentral: CBCentralManagerDelegate, CBPeripheralDelegate {
                                 didUpdateNotificationStateFor characteristic: CBCharacteristic,
                                 error: Error?) {
         Task { @MainActor [weak self] in
-            self?.handleNotificationState(characteristic, error: error)
+            guard let self, peripheral.identifier == self.peripheral?.identifier else { return }
+            self.handleNotificationState(characteristic, error: error)
         }
     }
 
@@ -2017,7 +2028,8 @@ extension ERoastCentral: CBCentralManagerDelegate, CBPeripheralDelegate {
         guard error == nil else { return }
         let bytes = [UInt8](characteristic.value ?? Data())
         Task { @MainActor [weak self] in
-            self?.receive(bytes)
+            guard let self, peripheral.identifier == self.peripheral?.identifier else { return }
+            self.receive(bytes)
         }
     }
 }

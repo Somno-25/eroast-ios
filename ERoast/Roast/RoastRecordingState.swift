@@ -68,6 +68,8 @@ struct RoastRecordingState {
     private(set) var rorTracker = RoRTracker()
     private(set) var ror: Double?
     var lastObservedSecond: Int?
+    private(set) var lastObservedAt: Date?
+    private var pendingJumpSecond: Int?
     private(set) var interruptedSecond: Int?
     private(set) var interruptedAt: Date?
 
@@ -121,6 +123,8 @@ struct RoastRecordingState {
         interruptedSecond = nil
         interruptedAt = nil
         lastObservedSecond = second
+        lastObservedAt = now
+        pendingJumpSecond = nil
     }
 
     /// 清空屏幕曲线并回到待机状态（如点击「停止」或计时归零后未在加热）。
@@ -137,6 +141,8 @@ struct RoastRecordingState {
         ror = nil
         interruptedSecond = nil
         interruptedAt = nil
+        lastObservedAt = nil
+        pendingJumpSecond = nil
     }
 
     /// 仅设置演示事件（CI 截图演示模式专用）。
@@ -165,6 +171,8 @@ struct RoastRecordingState {
         }
         awaitingStopAfterDrop = false
         lastObservedSecond = nil
+        lastObservedAt = nil
+        pendingJumpSecond = nil
         isRecording = false
         return shouldPersist
     }
@@ -253,15 +261,31 @@ struct RoastRecordingState {
     ) -> ConsumeOutcome {
         var outcome = ConsumeOutcome()
 
-        // 防单帧跳秒（如异常值或错位应答）：连续记录时单帧向前跳超过 3 分钟视为脏数据，直接丢弃
+        // 防单帧跳秒（如异常值或错位应答）：连续记录时单帧向前跳超过 3 分钟视为疑似脏数据；
+        // 但若墙钟时间同步推进（例如 iOS 后台挂起超过 3 分钟后恢复）或连续两帧在新时间点单调递增，则确认放行，避免整锅永久卡死。
         if !isDemo, isRecording, let prev = lastObservedSecond,
            second - prev > Self.maxSingleFrameForwardJump {
-            outcome.ignoredImplausibleJump = true
-            return outcome
+            let delta = second - prev
+            let matchesWallClock: Bool = {
+                guard let prevAt = lastObservedAt else { return false }
+                let wallDelta = now.timeIntervalSince(prevAt)
+                return wallDelta > 0 && Double(delta) <= wallDelta + Double(Self.maxSingleFrameForwardJump)
+            }()
+            let confirmedByNextFrame: Bool = {
+                guard let pending = pendingJumpSecond else { return false }
+                return second > pending && second - pending <= 5
+            }()
+            if !matchesWallClock && !confirmedByNextFrame {
+                pendingJumpSecond = second
+                outcome.ignoredImplausibleJump = true
+                return outcome
+            }
         }
+        pendingJumpSecond = nil
 
         let prevObserved = lastObservedSecond
         lastObservedSecond = second
+        lastObservedAt = now
 
         let clockTicking = prevObserved.map { second > $0 } ?? false
         let clockRewound = prevObserved.map { second < $0 } ?? false

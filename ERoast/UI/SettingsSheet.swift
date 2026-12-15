@@ -48,7 +48,7 @@ struct SettingsSheet: View {
                     hubSection
 
                     group("控制") {
-                        Text("启动、停止、投豆、排豆和火力、风力的调节都是直接发给烘豆机的指令，每一条都会记进「设备」面板的操作记录。蓝牙断开后机器可能仍在加热，请在机器面板上确认。")
+                        Text("启动、停止、投豆、排豆和火力、风力的调节都是直接发给烘豆机的指令，每一条都会记进「应用日志」。蓝牙断开后机器可能仍在加热，请在机器面板上确认。")
                             .font(Theme.text(13))
                             .foregroundStyle(Theme.fg2)
                             .padding(.vertical, 8)

@@ -54,8 +54,6 @@
 			<key>LSItemContentTypes</key>
 			<array>
 				<string>com.somno25.alog</string>
-				<string>public.data</string>
-				<string>public.item</string>
 			</array>
 		</dict>
 	</array>

@@ -143,7 +143,10 @@ enum HubSync {
         }
 
         if !record.samples.isEmpty {
-            let rorMap = Dictionary(uniqueKeysWithValues: RoRTracker.series(from: record.samples).map { ($0.second, $0.ror) })
+            let rorMap = Dictionary(
+                RoRTracker.series(from: record.samples).map { ($0.second, $0.ror) },
+                uniquingKeysWith: { _, last in last }
+            )
             lines.append("\n## 曲线采样（每 \(intervalSeconds) 秒）")
             lines.append("| 时间 | 豆温(℃) | 目标(℃) | RoR(℃/min) | 火力(%) | 风力(%) |")
             lines.append("| --- | --- | --- | --- | --- | --- |")

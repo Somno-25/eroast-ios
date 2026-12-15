@@ -1,11 +1,10 @@
 import SwiftUI
 
-/// 设备面板（Brew Quiet 硬件状态卡）：
-/// - 已连接：设备主卡 + 2×2 实时机况（豆温/火风/控温模式/最低风力保护）+ 硬件 PID 参数速览 + 自动重连 + 连接诊断入口；
-/// - 未连接：搜索状态卡 + 常用烘豆机一键回连 + 附近设备（含信号强度）+ 自动重连与诊断入口。
+/// 设备面板（Brew Quiet 硬件状态与参数卡）：
+/// - 已连接：设备主卡 + 硬件 PID / 最低风力保护直接调节；
+/// - 未连接：搜索状态卡 + 常用烘豆机一键回连 + 附近设备（含信号强度）。
 struct DeviceSheet: View {
     @EnvironmentObject var central: ERoastCentral
-    @EnvironmentObject var settings: AppSettings
     @Binding var isPresented: Bool
 
     @State private var machineParams = MachineParams(from: nil)
@@ -35,8 +34,6 @@ struct DeviceSheet: View {
                     } else if !isConnecting {
                         deviceListSection
                     }
-
-                    quickActionsSection
 
                     Text("蓝牙断开或关闭 App 不会让烘豆机自动停火，异常情况请以机身面板为准。")
                         .font(Theme.text(11))
@@ -381,22 +378,5 @@ struct DeviceSheet: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(PressFeedback())
-    }
-
-    // MARK: - 快捷偏好
-
-    private var quickActionsSection: some View {
-        VStack(spacing: 0) {
-            SettingRow(title: "启动时自动重连", subtitle: "打开应用或意外断开时自动连回上次的烘豆机") {
-                Toggle("", isOn: $settings.autoReconnect)
-                    .labelsHidden()
-                    .tint(Theme.fg)
-            }
-        }
-        .padding(.horizontal, 12)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Theme.fill.opacity(0.55))
-        )
     }
 }

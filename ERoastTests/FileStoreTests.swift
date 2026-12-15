@@ -100,4 +100,30 @@ final class FileStoreTests: XCTestCase {
         let decoded = try decoder.decode(RoastRecord.self, from: Data(contentsOf: json))
         XCTAssertEqual(decoded, item)
     }
+
+    @MainActor
+    func testOutOfOrderUpsertMaintainsNewestFirstOrder() {
+        let store = RoastStore(directory: directory)
+        let newer = record("newer", at: 2_000)
+        let older = record("older", at: 1_000)
+        let middle = record("middle", at: 1_500)
+        store.upsert(newer)
+        store.upsert(older)
+        store.upsert(middle)
+        XCTAssertEqual(store.roasts.map(\.beanName), ["newer", "middle", "older"])
+    }
+
+    @MainActor
+    func testCorruptedJSONSetsLastErrorWithoutDroppingValidFiles() throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let validStore = RoastStore(directory: directory)
+        validStore.upsert(record("ok", at: 1_000))
+
+        let brokenURL = directory.appendingPathComponent("broken.json")
+        try Data("{broken json".utf8).write(to: brokenURL)
+
+        let reopened = RoastStore(directory: directory)
+        XCTAssertEqual(reopened.roasts.map(\.beanName), ["ok"])
+        XCTAssertNotNil(reopened.lastError)
+    }
 }

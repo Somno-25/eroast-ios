@@ -52,16 +52,43 @@ enum AppVersionComparator {
     }
 }
 
-#if os(macOS)
-/// macOS 原生应用内更新器：
-/// - 查询 GitHub Releases 最新含 `-macOS-arm64.zip` 资产的版本；
-/// - 支持一键下载、解压、去除隔离属性并原子替换当前 `.app` 后自动重启；
-/// - 烘焙记录进行中自动阻止重启安装，避免中断蓝牙连接与记录。
-@MainActor
-final class MacUpdater: ObservableObject {
-    static let shared = MacUpdater()
+/// macOS 更新解析与脚本生成纯逻辑（无 AppKit 依赖，跨平台可单测）。
+enum MacUpdaterLogic {
+    struct GitHubRelease: Decodable, Equatable {
+        let tagName: String
+        let name: String?
+        let body: String?
+        let draft: Bool
+        let prerelease: Bool
+        let htmlURL: String
+        let assets: [Asset]
 
-    struct ReleaseInfo: Equatable {
+        struct Asset: Decodable, Equatable {
+            let name: String
+            let size: Int
+            let browserDownloadURL: String
+
+            enum CodingKeys: String, CodingKey {
+                case name, size
+                case browserDownloadURL = "browser_download_url"
+            }
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case name, body, draft, prerelease, assets
+            case tagName = "tag_name"
+            case htmlURL = "html_url"
+        }
+
+        var macAsset: Asset? {
+            assets.first {
+                let lower = $0.name.lowercased()
+                return lower.contains("macos") && lower.hasSuffix(".dmg")
+            }
+        }
+    }
+
+    struct SelectedRelease: Equatable {
         let tag: String
         let title: String
         let notes: String
@@ -70,6 +97,98 @@ final class MacUpdater: ObservableObject {
         let htmlURL: URL
         let sizeBytes: Int
     }
+
+    /// 从 GitHub Releases JSON 中筛选最新的正式 macOS DMG 版本（兼容 `name`/`body` 为 `null` 且按 SemVer 选最高版本）。
+    static func selectLatestRelease(from data: Data) throws -> SelectedRelease? {
+        let decoded = try JSONDecoder().decode([GitHubRelease].self, from: data)
+        let eligible = decoded.filter { !$0.draft && !$0.prerelease && $0.macAsset != nil }
+        let best = eligible.max { lhs, rhs in
+            let l = AppVersionComparator.parse(tag: lhs.tagName)
+            let r = AppVersionComparator.parse(tag: rhs.tagName)
+            switch (l, r) {
+            case let (lv?, rv?): return lv < rv
+            case (nil, _?): return true
+            default: return false
+            }
+        }
+        guard let release = best,
+              let asset = release.macAsset,
+              let downloadURL = URL(string: asset.browserDownloadURL),
+              let htmlURL = URL(string: release.htmlURL) else {
+            return nil
+        }
+        let rawTitle = release.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return SelectedRelease(
+            tag: release.tagName,
+            title: rawTitle.isEmpty ? release.tagName : rawTitle,
+            notes: release.body ?? "",
+            assetName: asset.name,
+            downloadURL: downloadURL,
+            htmlURL: htmlURL,
+            sizeBytes: asset.size
+        )
+    }
+
+    static func shellQuote(_ value: String) -> String {
+        "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    /// 生成带同目录 `.eroast-backup` 备份与失败回滚的原子替换脚本（用 `ditto` 规避跨卷 `mv` 失败）。
+    static func buildReplaceScript(
+        pid: Int32,
+        targetAppPath: String,
+        newAppPath: String,
+        workDirPath: String
+    ) -> String {
+        let quotedTarget = shellQuote(targetAppPath)
+        let quotedNew = shellQuote(newAppPath)
+        let quotedWork = shellQuote(workDirPath)
+        let quotedBackup = shellQuote(targetAppPath + ".eroast-backup")
+        return """
+        #!/bin/sh
+        set -u
+        TARGET=\(quotedTarget)
+        NEW_APP=\(quotedNew)
+        WORK_DIR=\(quotedWork)
+        BACKUP=\(quotedBackup)
+        WAIT_COUNT=0
+        while kill -0 \(pid) 2>/dev/null; do
+            WAIT_COUNT=$((WAIT_COUNT + 1))
+            if [ "$WAIT_COUNT" -ge 200 ]; then
+                exit 1
+            fi
+            sleep 0.15
+        done
+        rm -rf "$BACKUP"
+        if [ -e "$TARGET" ]; then
+            mv "$TARGET" "$BACKUP" || exit 1
+        fi
+        if /usr/bin/ditto "$NEW_APP" "$TARGET"; then
+            /usr/bin/xattr -cr "$TARGET" 2>/dev/null || true
+            rm -rf "$BACKUP"
+            /usr/bin/open -n "$TARGET"
+            rm -rf "$WORK_DIR"
+        else
+            rm -rf "$TARGET"
+            if [ -e "$BACKUP" ]; then
+                mv "$BACKUP" "$TARGET"
+            fi
+            exit 1
+        fi
+        """
+    }
+}
+
+#if os(macOS)
+/// macOS 原生应用内更新器：
+/// - 查询 GitHub Releases 最新含 `-macOS-arm64.dmg` 资产的版本；
+/// - 支持一键下载、静默挂载 DMG、校验 Bundle ID、备份旧包并原子替换后自动重启；
+/// - 烘焙记录进行中在下载前与退出前双阶段拦截，避免中断蓝牙连接与记录。
+@MainActor
+final class MacUpdater: ObservableObject {
+    static let shared = MacUpdater()
+
+    typealias ReleaseInfo = MacUpdaterLogic.SelectedRelease
 
     enum State: Equatable {
         case idle
@@ -133,32 +252,17 @@ final class MacUpdater: ObservableObject {
                 if !silentIfUpToDate { state = .failed("检查更新失败（HTTP \(http.statusCode)）") }
                 return
             }
-            let decoded = try JSONDecoder().decode([GitHubRelease].self, from: data)
-            let candidate = decoded.first { release in
-                !release.draft && !release.prerelease && release.macAsset != nil
-            }
-            guard let release = candidate,
-                  let asset = release.macAsset,
-                  let downloadURL = URL(string: asset.browserDownloadURL),
-                  let htmlURL = URL(string: release.htmlURL) else {
-                if !silentIfUpToDate { state = .upToDate("当前已是最新版本（\(currentVersion)）") }
+            guard let release = try MacUpdaterLogic.selectLatestRelease(from: data) else {
+                if !silentIfUpToDate { state = .upToDate("当前已是最新版本（v\(currentVersion)）") }
                 return
             }
 
             if AppVersionComparator.isRemoteNewer(
-                remoteTag: release.tagName,
+                remoteTag: release.tag,
                 currentVersion: currentVersion,
                 currentBuild: currentBuild
             ) {
-                state = .available(ReleaseInfo(
-                    tag: release.tagName,
-                    title: release.name.isEmpty ? release.tagName : release.name,
-                    notes: release.body,
-                    assetName: asset.name,
-                    downloadURL: downloadURL,
-                    htmlURL: htmlURL,
-                    sizeBytes: asset.size
-                ))
+                state = .available(release)
             } else if !silentIfUpToDate {
                 state = .upToDate("当前已是最新版本（v\(currentVersion)）")
             }
@@ -171,11 +275,22 @@ final class MacUpdater: ObservableObject {
 
     /// 下载并原子替换当前 `.app` 后自动重启。
     func downloadAndInstall(_ info: ReleaseInfo) async {
+        if case .downloading = state { return }
+        if case .installing = state { return }
         guard !ERoastCentral.shared.isRecording else {
             state = .failed("正在烘焙记录中，请等本锅出豆后再更新重启。")
             return
         }
         state = .downloading(info)
+
+        let expectedBundleID = Bundle.main.bundleIdentifier
+        var workDirToCleanup: URL?
+        var handoffToScript = false
+        defer {
+            if !handoffToScript, let dir = workDirToCleanup {
+                try? FileManager.default.removeItem(at: dir)
+            }
+        }
 
         do {
             var request = URLRequest(url: info.downloadURL)
@@ -189,13 +304,14 @@ final class MacUpdater: ObservableObject {
             state = .installing
             let workDir = FileManager.default.temporaryDirectory
                 .appendingPathComponent("ERoastUpdate-\(UUID().uuidString)", isDirectory: true)
+            workDirToCleanup = workDir
             try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
 
             let dmgPath = workDir.appendingPathComponent("update.dmg")
             try? FileManager.default.removeItem(at: dmgPath)
             try FileManager.default.moveItem(at: tmpFile, to: dmgPath)
 
-            // 在后台线程静默挂载 DMG 并提取 ERoast.app，避免阻塞主线程进度圈
+            // 在后台线程静默挂载 DMG 并提取 ERoast.app，同时校验 Bundle ID
             let newAppURL: URL = try await Task.detached(priority: .userInitiated) {
                 let mountDir = workDir.appendingPathComponent("mnt", isDirectory: true)
                 try FileManager.default.createDirectory(at: mountDir, withIntermediateDirectories: true)
@@ -203,7 +319,7 @@ final class MacUpdater: ObservableObject {
                 let attach = Process()
                 attach.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
                 attach.arguments = [
-                    "attach", "-nobrowse", "-readonly", "-noverify", "-noautoopen",
+                    "attach", "-nobrowse", "-readonly", "-noautoopen",
                     "-mountpoint", mountDir.path, dmgPath.path,
                 ]
                 attach.standardOutput = FileHandle.nullDevice
@@ -227,6 +343,15 @@ final class MacUpdater: ObservableObject {
                 guard let mountedApp = mountedItems.first(where: { $0.pathExtension == "app" }) else {
                     throw NSError(domain: "MacUpdater", code: 2, userInfo: [NSLocalizedDescriptionKey: "DMG 镜像里未找到 ERoast.app"])
                 }
+                if let expected = expectedBundleID,
+                   let mountedBundleID = Bundle(url: mountedApp)?.bundleIdentifier,
+                   mountedBundleID != expected {
+                    throw NSError(
+                        domain: "MacUpdater",
+                        code: 4,
+                        userInfo: [NSLocalizedDescriptionKey: "安装包标识不匹配（\(mountedBundleID)），已取消替换。"]
+                    )
+                }
 
                 let stagedApp = workDir.appendingPathComponent(mountedApp.lastPathComponent, isDirectory: true)
                 let copy = Process()
@@ -242,9 +367,16 @@ final class MacUpdater: ObservableObject {
                 return stagedApp
             }.value
 
+            // 二次安全守卫：下载/解压耗时期间若用户已开始烘焙，立即中止重启，避免中断在烘锅次
+            guard !ERoastCentral.shared.isRecording else {
+                state = .failed("检测到已开始烘焙，已取消本次重启更新，请等本锅出豆后重试。")
+                return
+            }
+
             let targetAppURL = Bundle.main.bundleURL
             let parentWritable = FileManager.default.isWritableFile(atPath: targetAppURL.deletingLastPathComponent().path)
             guard targetAppURL.pathExtension == "app", parentWritable else {
+                handoffToScript = true
                 NSWorkspace.shared.activateFileViewerSelecting([newAppURL])
                 state = .failed("当前应用目录不可写，已在 Finder 中为你打开新版 ERoast.app，手动拖入「应用程序」覆盖即可。")
                 return
@@ -254,28 +386,26 @@ final class MacUpdater: ObservableObject {
             ERoastCentral.shared.persistDraft()
             ERoastCentral.shared.disconnect()
 
-            // 脱离当前进程（独立会话+重定向标准流）等待旧进程退出后原子替换并拉起新版
+            // 脱离当前进程（独立会话+重定向标准流）等待旧进程退出后带备份回滚地替换并拉起新版
             let pid = ProcessInfo.processInfo.processIdentifier
-            let script = """
-            #!/bin/sh
-            while kill -0 \(pid) 2>/dev/null; do sleep 0.15; done
-            rm -rf \(shellQuote(targetAppURL.path))
-            mv \(shellQuote(newAppURL.path)) \(shellQuote(targetAppURL.path))
-            /usr/bin/xattr -cr \(shellQuote(targetAppURL.path)) 2>/dev/null || true
-            /usr/bin/open -n \(shellQuote(targetAppURL.path))
-            rm -rf \(shellQuote(workDir.path))
-            """
+            let script = MacUpdaterLogic.buildReplaceScript(
+                pid: pid,
+                targetAppPath: targetAppURL.path,
+                newAppPath: newAppURL.path,
+                workDirPath: workDir.path
+            )
             let scriptURL = workDir.appendingPathComponent("apply_update.sh")
             try script.write(to: scriptURL, atomically: true, encoding: .utf8)
 
             let launcher = Process()
             launcher.executableURL = URL(fileURLWithPath: "/bin/sh")
-            launcher.arguments = ["-c", "nohup /bin/sh \(shellQuote(scriptURL.path)) >/dev/null 2>&1 &"]
+            launcher.arguments = ["-c", "nohup /bin/sh \(MacUpdaterLogic.shellQuote(scriptURL.path)) >/dev/null 2>&1 &"]
             launcher.standardInput = FileHandle.nullDevice
             launcher.standardOutput = FileHandle.nullDevice
             launcher.standardError = FileHandle.nullDevice
             try launcher.run()
             launcher.waitUntilExit()
+            handoffToScript = true
 
             // SwiftUI 模态 Sheet 打开时会拦截 NSApplication.terminate(nil)，
             // 先让脚本脱离并给蓝牙断连 120ms，再主动 exit(0) 立即触发无缝替换与重启。
@@ -284,44 +414,6 @@ final class MacUpdater: ObservableObject {
             }
         } catch {
             state = .failed("更新失败：\(error.localizedDescription)")
-        }
-    }
-
-    private func shellQuote(_ value: String) -> String {
-        "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
-    }
-
-    private struct GitHubRelease: Decodable {
-        let tagName: String
-        let name: String
-        let body: String
-        let draft: Bool
-        let prerelease: Bool
-        let htmlURL: String
-        let assets: [Asset]
-
-        struct Asset: Decodable {
-            let name: String
-            let size: Int
-            let browserDownloadURL: String
-
-            enum CodingKeys: String, CodingKey {
-                case name, size
-                case browserDownloadURL = "browser_download_url"
-            }
-        }
-
-        enum CodingKeys: String, CodingKey {
-            case name, body, draft, prerelease, assets
-            case tagName = "tag_name"
-            case htmlURL = "html_url"
-        }
-
-        var macAsset: Asset? {
-            assets.first {
-                let lower = $0.name.lowercased()
-                return lower.contains("macos") && lower.hasSuffix(".dmg")
-            }
         }
     }
 }
