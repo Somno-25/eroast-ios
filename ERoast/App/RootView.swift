@@ -53,11 +53,9 @@ struct RootView: View {
         }
         .sheet(isPresented: $showCurves) {
             CurveSheet(isPresented: $showCurves) { session in
-                #if os(iOS)
-                OrientationManager.shared.presentCurveEditor(session: session, onSheetDismissed: {
+                OrientationManager.shared.openCurveEditor(session: session, onSheetDismissed: {
                     showCurves = false
                 })
-                #endif
             }
             .presentationDragIndicator(.visible)
             .presentationCornerRadius(24)
@@ -97,9 +95,7 @@ struct RootView: View {
                 case .curves: showCurves = true
                 case .devices: showDevices = true
                 case .editor:
-                    #if os(iOS)
-                    OrientationManager.shared.presentCurveEditor(session: .from(template: .kenyaSOE))
-                    #endif
+                    OrientationManager.shared.openCurveEditor(session: .from(template: .kenyaSOE))
                 default: break
                 }
             }

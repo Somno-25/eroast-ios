@@ -20,11 +20,37 @@ struct ERoastApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootView()
+            AppRootContainer()
                 .environmentObject(central)
                 .environmentObject(settings)
                 .environmentObject(roasts)
                 .environmentObject(curves)
+        }
+    }
+}
+
+/// 顶层容器：仅观察 `OrientationManager`，不订阅高频蓝牙遥测，
+/// 用顶层 `ZStack` 直接承载横屏曲线编辑器，消除 UIKit 模态旋转阻塞与状态栏滞后。
+private struct AppRootContainer: View {
+    @ObservedObject private var orientation = OrientationManager.shared
+
+    var body: some View {
+        ZStack {
+            RootView()
+                .opacity(orientation.activeEditor == nil ? 1 : 0)
+                .allowsHitTesting(orientation.activeEditor == nil)
+
+            if let request = orientation.activeEditor {
+                CurveEditorView(
+                    session: request.session,
+                    onSaved: request.onSaved,
+                    onRequestDismiss: {
+                        orientation.closeCurveEditor()
+                    }
+                )
+                .id(request.id)
+                .zIndex(10)
+            }
         }
     }
 }

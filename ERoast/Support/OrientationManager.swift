@@ -1,132 +1,90 @@
+import Combine
 import SwiftUI
 #if os(iOS)
 import UIKit
+#endif
 
-/// 界面方向锁与原生横屏模态呈递器（针对 iOS 17 – iOS 26 深度优化）：
-/// - 进场零等待：直接在当前顶层控制器（即使正打开 `CurveSheet`）上以 `.fullScreen` + `.crossDissolve` 弹出，
-///   彻底消除「先等 Sheet 滑落 400ms 再转横屏」的顿挫感；
-/// - 退场零状态栏滞后：不覆写 `prefersStatusBarHidden`（iPhone 横屏系统自动隐藏状态栏，避免 SpringBoard 状态栏显隐与旋转冲突），
-///   退场时由 `rootVC` 一次性收起模态链并原子同步窗口与状态栏方向，不在过渡中途并发竞争的 `requestGeometryUpdate`。
+/// 全局曲线编辑器打开请求（挂在 `AppRootContainer` 顶层 `ZStack`，彻底摆脱 UIKit Modal/Sheet 嵌套与旋转竞态）。
+struct CurveEditorRequest: Identifiable {
+    let id = UUID()
+    let session: CurveEditorSession
+    let onSaved: ((RoastCurve) -> Void)?
+}
+
+/// 界面方向锁与顶层曲线编辑器调度器（兼容 iOS 17 – iOS 26 / 预留 macOS）：
+/// - 弃用 UIKit 模态 `present/dismiss` 承载横屏页，避免模态过渡阻塞 `requestGeometryUpdate` 与状态栏方向同步；
+/// - 进出场均在第 0 帧同轮提交视图切换 + `setNeedsUpdateOfSupportedInterfaceOrientations()` + `requestGeometryUpdate`，
+///   使 iOS 26 窗口内容与灵动岛状态栏在单次原生系统旋转动画中原子同步完成。
 @MainActor
-final class OrientationManager {
+final class OrientationManager: ObservableObject {
     static let shared = OrientationManager()
 
+    @Published private(set) var activeEditor: CurveEditorRequest?
+
+    #if os(iOS)
     /// 当前允许的方向掩码（默认 iPhone 锁竖屏，iPad 放行全方向）。
     private(set) var allowedOrientations: UIInterfaceOrientationMask = {
         UIDevice.current.userInterfaceIdiom == .pad ? .all : .portrait
     }()
-
-    private weak var activeLandscapeController: UIViewController?
-    private var dismissFromRootOnExit = false
-    private var onSheetCleanedUp: (() -> Void)?
+    #endif
 
     private init() {}
 
     /// 主动收起当前第一响应者键盘
     func dismissKeyboard() {
+        #if os(iOS)
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        #endif
     }
 
-    /// 零延迟弹出横屏曲线编辑器：
-    /// 若当前正显示 `CurveSheet`，直接在其上方全屏 `.crossDissolve` 弹出，退出时一次性收起整条模态链回到主页。
-    func presentCurveEditor(session: CurveEditorSession,
-                            onSheetDismissed: (() -> Void)? = nil,
-                            onSaved: ((RoastCurve) -> Void)? = nil) {
-        guard let windowScene = activeWindowScene(),
-              let rootVC = windowScene.keyWindow?.rootViewController else { return }
-
-        let presenter = topMostViewController(from: rootVC)
-        let hasUnderlyingSheet = (presenter !== rootVC)
-        dismissFromRootOnExit = hasUnderlyingSheet
-        onSheetCleanedUp = onSheetDismissed
-
-        // 放开过渡期允许方向，让 UIKit 在 present 第 0 帧直接按横屏目标尺寸完成淡入+旋转
-        if UIDevice.current.userInterfaceIdiom == .phone {
-            allowedOrientations = .allButUpsideDown
-        }
-
-        var controllerBox: UIViewController?
-        let editor = CurveEditorView(
-            session: session,
-            onSaved: onSaved,
-            onRequestDismiss: { [weak self] in
-                self?.dismissCurveEditor(controllerBox)
-            }
-        )
-        .environmentObject(CurveStore.shared)
-        .environmentObject(RoastStore.shared)
-
-        let hosting = LandscapeHostingController(rootView: editor)
-        hosting.modalPresentationStyle = .fullScreen
-        hosting.modalTransitionStyle = .crossDissolve
-        controllerBox = hosting
-        activeLandscapeController = hosting
-
-        presenter.present(hosting, animated: true) { [weak self, weak hosting, weak windowScene] in
-            guard let self, let windowScene else { return }
-            if UIDevice.current.userInterfaceIdiom == .phone {
-                self.allowedOrientations = .landscape
-                hosting?.setNeedsUpdateOfSupportedInterfaceOrientations()
-                // 若系统开启了方向锁定导致 present 未自动横转，仅此时兜底发起一次几何更新
-                if windowScene.interfaceOrientation.isPortrait {
-                    self.requestGeometry(.landscapeRight, in: windowScene)
-                }
-            }
-        }
-    }
-
-    /// 退出横屏编辑器：交由 UIKit 模态退场原子同步窗口与状态栏方向，避免状态栏滞后 1 秒。
-    func dismissCurveEditor(_ controller: UIViewController? = nil) {
+    /// 打开横屏曲线编辑器：
+    /// 1) 先挂载顶层 `CurveEditorView`；
+    /// 2) 若当前正展示 `CurveSheet`，无动画即时关闭 Sheet（零 400ms 下滑等待，且主页已被编辑器遮住不会露底）；
+    /// 3) 同帧更新方向掩码并调用 `requestGeometryUpdate(.landscapeRight)`。
+    func openCurveEditor(session: CurveEditorSession,
+                         onSheetDismissed: (() -> Void)? = nil,
+                         onSaved: ((RoastCurve) -> Void)? = nil) {
         dismissKeyboard()
-        let target = controller ?? activeLandscapeController
-        guard let target else {
-            restorePortrait()
-            return
-        }
-        let windowScene = target.view.window?.windowScene ?? activeWindowScene()
-        let rootVC = windowScene?.keyWindow?.rootViewController
-        let dismissAnchor: UIViewController = (dismissFromRootOnExit ? rootVC : nil) ?? target
-        let cleanupSheet = onSheetCleanedUp
-        dismissFromRootOnExit = false
-        onSheetCleanedUp = nil
+        activeEditor = CurveEditorRequest(session: session, onSaved: onSaved)
 
-        if UIDevice.current.userInterfaceIdiom == .phone {
-            allowedOrientations = .portrait
-            rootVC?.setNeedsUpdateOfSupportedInterfaceOrientations()
+        #if os(iOS)
+        if let windowScene = activeWindowScene(),
+           let rootVC = windowScene.keyWindow?.rootViewController,
+           let presented = rootVC.presentedViewController {
+            presented.dismiss(animated: false)
         }
-
-        // 不在 dismiss 过渡中途并发 requestGeometryUpdate，让 UIKit 一次性把窗口与 Dynamic Island 状态栏同步回竖屏
-        dismissAnchor.dismiss(animated: true) { [weak self, weak rootVC, weak windowScene] in
-            guard let self else { return }
-            self.activeLandscapeController = nil
-            cleanupSheet?()
-            if UIDevice.current.userInterfaceIdiom == .phone {
-                self.allowedOrientations = .portrait
-                rootVC?.setNeedsUpdateOfSupportedInterfaceOrientations()
-                rootVC?.setNeedsStatusBarAppearanceUpdate()
-                if let windowScene, windowScene.interfaceOrientation.isLandscape {
-                    self.requestGeometry(.portrait, in: windowScene)
-                }
-            }
-        }
+        onSheetDismissed?()
+        applyOrientation(.landscape, geometry: .landscapeRight)
+        #else
+        onSheetDismissed?()
+        #endif
     }
 
-    /// 兜底恢复竖屏
-    func restorePortrait() {
+    /// 关闭横屏曲线编辑器：同帧移除顶层编辑器并同步回正竖屏（窗口与 iOS 26 状态栏原子同步）。
+    func closeCurveEditor() {
+        dismissKeyboard()
+        withAnimation(.easeOut(duration: 0.18)) {
+            activeEditor = nil
+        }
+        #if os(iOS)
+        applyOrientation(.portrait, geometry: .portrait)
+        #endif
+    }
+
+    #if os(iOS)
+    private func applyOrientation(_ mask: UIInterfaceOrientationMask, geometry: UIInterfaceOrientationMask) {
         guard UIDevice.current.userInterfaceIdiom == .phone else { return }
-        allowedOrientations = .portrait
-        if let windowScene = activeWindowScene() {
-            for window in windowScene.windows {
-                var vc = window.rootViewController
-                while let current = vc {
-                    current.setNeedsUpdateOfSupportedInterfaceOrientations()
-                    vc = current.presentedViewController
-                }
-            }
-            if windowScene.interfaceOrientation.isLandscape {
-                requestGeometry(.portrait, in: windowScene)
+        allowedOrientations = mask
+        guard let windowScene = activeWindowScene() else { return }
+        for window in windowScene.windows {
+            var vc = window.rootViewController
+            while let current = vc {
+                current.setNeedsUpdateOfSupportedInterfaceOrientations()
+                vc = current.presentedViewController
             }
         }
+        let preferences = UIWindowScene.GeometryPreferences.iOS(interfaceOrientations: geometry)
+        windowScene.requestGeometryUpdate(preferences) { _ in }
     }
 
     private func activeWindowScene() -> UIWindowScene? {
@@ -135,49 +93,10 @@ final class OrientationManager {
             .first { $0.activationState == .foregroundActive }
             ?? UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
     }
-
-    private func topMostViewController(from root: UIViewController) -> UIViewController {
-        var current = root
-        while let presented = current.presentedViewController, !presented.isBeingDismissed {
-            current = presented
-        }
-        return current
-    }
-
-    private func requestGeometry(_ mask: UIInterfaceOrientationMask, in scene: UIWindowScene) {
-        let preferences = UIWindowScene.GeometryPreferences.iOS(interfaceOrientations: mask)
-        scene.requestGeometryUpdate(preferences) { _ in }
-    }
+    #endif
 }
 
-/// 专用于横屏曲线编辑器的宿主控制器：
-/// 声明仅支持横屏并首选 `.landscapeRight`；不强行覆写 `prefersStatusBarHidden`，
-/// 让 iOS 26 原生状态栏方向与窗口方向保持完全原子同步。
-private final class LandscapeHostingController<Content: View>: UIHostingController<Content> {
-    override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
-        UIDevice.current.userInterfaceIdiom == .pad ? .all : .landscape
-    }
-
-    override var preferredInterfaceOrientationForPresentation: UIInterfaceOrientation {
-        .landscapeRight
-    }
-
-    override var shouldAutorotate: Bool { true }
-
-    override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge {
-        [.bottom]
-    }
-
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        view.backgroundColor = UIColor { traits in
-            traits.userInterfaceStyle == .dark
-                ? UIColor(red: 23.0 / 255.0, green: 23.0 / 255.0, blue: 23.0 / 255.0, alpha: 1)
-                : UIColor(red: 250.0 / 255.0, green: 250.0 / 255.0, blue: 250.0 / 255.0, alpha: 1)
-        }
-    }
-}
-
+#if os(iOS)
 final class OrientationAppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication,
                      supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
