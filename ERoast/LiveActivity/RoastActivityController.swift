@@ -10,6 +10,8 @@ final class RoastActivityController {
     /// 蓝牙断连后灵动岛保留告警的最长时间（与 RoastRecordingState.reconnectResumeWindow 对齐）
     private let disconnectedHoldDuration: TimeInterval = RoastRecordingState.reconnectResumeWindow
 
+    var onDiagnostic: ((String) -> Void)?
+
     private var activeActivity: Activity<RoastActivityAttributes>?
     private var activeRoastID: String?
     private var lastPushedAt: Date?
@@ -37,11 +39,11 @@ final class RoastActivityController {
         init(_ state: RoastActivityAttributes.ContentState) {
             linkState = state.linkState
             title = state.title
-            beanTempTenths = state.beanTemp.map { Int(($0 * 10).rounded()) }
-            targetTempTenths = state.targetTemp.map { Int(($0 * 10).rounded()) }
-            rorTenths = state.ror.map { Int(($0 * 10).rounded()) }
-            fireTenths = state.firePower.map { Int(($0 * 10).rounded()) }
-            windTenths = state.windPower.map { Int(($0 * 10).rounded()) }
+            beanTempTenths = RoastActivitySnapshotBuilder.safeTenths(state.beanTemp)
+            targetTempTenths = RoastActivitySnapshotBuilder.safeTenths(state.targetTemp)
+            rorTenths = RoastActivitySnapshotBuilder.safeTenths(state.ror)
+            fireTenths = RoastActivitySnapshotBuilder.safeTenths(state.firePower)
+            windTenths = RoastActivitySnapshotBuilder.safeTenths(state.windPower)
             pidEnabled = state.pidEnabled
             phase = state.phase
             dryingSecond = state.dryingSecond
@@ -234,6 +236,7 @@ final class RoastActivityController {
         } catch {
             activeActivity = nil
             activeRoastID = nil
+            onDiagnostic?("启动实时活动失败：\(error.localizedDescription)")
         }
     }
 

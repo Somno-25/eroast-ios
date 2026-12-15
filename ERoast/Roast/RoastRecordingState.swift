@@ -10,12 +10,45 @@ struct RoastRecordingState {
         case saved(finished: Bool, log: String)
     }
 
+    /// 上一锅在计时回卷前需要落盘保存的只读快照。
+    /// 由 `consume(...)` 返回后在调用方保存，避免在 `mutating` 期间通过闭包回读 `self.recording`
+    /// 触发 Swift 运行时独占访问冲突（Simultaneous accesses）闪退。
+    struct FinishedSnapshot: Equatable {
+        let recordID: UUID
+        let startedAt: Date
+        let curveID: UUID?
+        let samples: [RoastSample]
+        let events: [RoastEvent]
+
+        func buildRecord(
+            finished: Bool,
+            deviceName: String,
+            curveName: String?,
+            existing: RoastRecord?
+        ) -> RoastRecord {
+            let matched = existing?.id == recordID ? existing : nil
+            return RoastRecord(
+                id: recordID,
+                startedAt: startedAt,
+                deviceName: deviceName,
+                beanName: matched?.beanName ?? (curveName ?? ""),
+                weightInGrams: matched?.weightInGrams,
+                weightOutGrams: matched?.weightOutGrams,
+                note: matched?.note ?? "",
+                samples: samples,
+                events: events,
+                finished: finished
+            )
+        }
+    }
+
     struct ConsumeOutcome: Equatable {
         var startedNewRoast = false
         var resumedRoast = false
         var appendedSample = false
         var shouldSaveProgress = false
         var ignoredImplausibleJump = false
+        var finishedPrevious: FinishedSnapshot?
     }
 
     /// 单帧允许的最大正向跳秒（连续轮询时不可能一帧跳超过 3 分钟，防脏数据/错位帧污染）
@@ -42,6 +75,16 @@ struct RoastRecordingState {
         isRecording && recordingConfirmed && !recordDeletedByUser
     }
 
+    func snapshot(now: Date = Date()) -> FinishedSnapshot {
+        FinishedSnapshot(
+            recordID: recordID,
+            startedAt: recordStartedAt ?? now,
+            curveID: recordCurveID,
+            samples: samples,
+            events: events
+        )
+    }
+
     /// 构造当前锅次的记录快照；若本地已存在同 ID 记录，保留用户编辑过的豆名、重量和备注。
     func buildRecord(
         finished: Bool,
@@ -49,18 +92,11 @@ struct RoastRecordingState {
         curveName: String?,
         existing: RoastRecord?
     ) -> RoastRecord {
-        let matched = existing?.id == recordID ? existing : nil
-        return RoastRecord(
-            id: recordID,
-            startedAt: recordStartedAt ?? Date(),
+        snapshot().buildRecord(
+            finished: finished,
             deviceName: deviceName,
-            beanName: matched?.beanName ?? (curveName ?? ""),
-            weightInGrams: matched?.weightInGrams,
-            weightOutGrams: matched?.weightOutGrams,
-            note: matched?.note ?? "",
-            samples: samples,
-            events: events,
-            finished: finished
+            curveName: curveName,
+            existing: existing
         )
     }
 
@@ -202,7 +238,8 @@ struct RoastRecordingState {
         rorTracker.shift(by: shift)
     }
 
-    /// 消费一帧遥测数据。若检测到计时回卷需要先结束上一锅，会在重置前调用 `onFinishPrevious`。
+    /// 消费一帧遥测数据。若检测到计时回卷需要先结束上一锅，会在 `outcome.finishedPrevious` 中返回只读快照，
+    /// 由调用方在 `consume(...)` 返回后落盘，避免 mutating 期间回调引发独占访问冲突。
     mutating func consume(
         second: Int,
         beanTemp: Double?,
@@ -212,8 +249,7 @@ struct RoastRecordingState {
         isHeating: Bool,
         isDemo: Bool = false,
         now: Date = Date(),
-        defaultCurveID: UUID?,
-        onFinishPrevious: () -> Void
+        defaultCurveID: UUID?
     ) -> ConsumeOutcome {
         var outcome = ConsumeOutcome()
 
@@ -232,7 +268,7 @@ struct RoastRecordingState {
 
         if clockRewound {
             if canSaveProgress {
-                onFinishPrevious()
+                outcome.finishedPrevious = snapshot(now: now)
             }
             reset(defaultCurveID: defaultCurveID)
             if isHeating {

@@ -3,17 +3,17 @@ import Foundation
 
 /// 烘豆灵动岛与锁屏实时活动共享模型（由主 App、ERoastWidget 扩展与单元测试三端共用）。
 /// 不依赖 App Group，所有实时状态通过 ActivityKit ContentState 单向推送，确保各类 P12 证书零额外权限直装。
-struct RoastActivityAttributes: ActivityAttributes {
+struct RoastActivityAttributes: ActivityAttributes, Sendable {
 
     /// 蓝牙与记录的连接状态
-    enum LinkStatus: String, Codable, Hashable {
+    enum LinkStatus: String, Codable, Hashable, Sendable {
         case connected
         case reconnecting
         case disconnected
     }
 
     /// 烘焙阶段（驱动三段式进度条与紧凑态自动换挡）
-    enum RoastStage: String, Codable, Hashable {
+    enum RoastStage: String, Codable, Hashable, Sendable {
         case drying       // 脱水
         case maillard     // 梅纳
         case development  // 一爆发展
@@ -49,7 +49,7 @@ struct RoastActivityAttributes: ActivityAttributes {
     }
 
     /// 紧凑微曲线采样点（秒 + 0.1℃ 整数，保持 JSON 载荷远低于 ActivityKit 4 KB 上限）
-    struct SparkPoint: Codable, Hashable {
+    struct SparkPoint: Codable, Hashable, Sendable {
         /// 烘焙秒数
         var s: Int
         /// 豆温 ×10（单位 0.1℃）
@@ -58,7 +58,7 @@ struct RoastActivityAttributes: ActivityAttributes {
         var temp: Double { Double(t) / 10.0 }
     }
 
-    struct ContentState: Codable, Hashable {
+    struct ContentState: Codable, Hashable, Sendable {
         var linkState: LinkStatus
         var title: String
         var beanTemp: Double?
@@ -230,38 +230,47 @@ enum RoastActivitySnapshotBuilder {
         return .drying
     }
 
+    static func safeTenths(_ value: Double?) -> Int? {
+        guard let value, value.isFinite else { return nil }
+        let clamped = min(10_000.0, max(-10_000.0, value))
+        return Int((clamped * 10.0).rounded())
+    }
+
     /// 保形降采样实测曲线：始终保留首点、末点以及脱水/一爆锚点，控制总点数 <= maxPoints。
     static func downsampleActual(
         samples: [(second: Int, beanTemp: Double)],
         pinnedSeconds: Set<Int>,
         maxPoints: Int
     ) -> [RoastActivityAttributes.SparkPoint] {
-        guard !samples.isEmpty, maxPoints >= 2 else { return [] }
-        if samples.count <= maxPoints {
-            return samples.map {
-                RoastActivityAttributes.SparkPoint(s: max(0, $0.second), t: Int(($0.beanTemp * 10.0).rounded()))
+        let validSamples = samples.filter { $0.beanTemp.isFinite }
+        guard !validSamples.isEmpty, maxPoints >= 2 else { return [] }
+        if validSamples.count <= maxPoints {
+            return validSamples.compactMap { sample in
+                guard let t = safeTenths(sample.beanTemp) else { return nil }
+                return RoastActivityAttributes.SparkPoint(s: max(0, sample.second), t: t)
             }
         }
 
-        var chosen = Set<Int>([0, samples.count - 1])
+        var chosen = Set<Int>([0, validSamples.count - 1])
         for targetSec in pinnedSeconds {
-            if let nearest = samples.indices.min(by: { abs(samples[$0].second - targetSec) < abs(samples[$1].second - targetSec) }) {
+            if let nearest = validSamples.indices.min(by: { abs(validSamples[$0].second - targetSec) < abs(validSamples[$1].second - targetSec) }) {
                 chosen.insert(nearest)
             }
         }
 
         let remainingBudget = max(0, maxPoints - chosen.count)
         if remainingBudget > 0 {
-            let step = Double(samples.count - 1) / Double(remainingBudget + 1)
+            let step = Double(validSamples.count - 1) / Double(remainingBudget + 1)
             for i in 1...remainingBudget {
-                let idx = min(samples.count - 1, max(0, Int((Double(i) * step).rounded())))
+                let idx = min(validSamples.count - 1, max(0, Int((Double(i) * step).rounded())))
                 chosen.insert(idx)
             }
         }
 
-        return chosen.sorted().map { idx in
-            let item = samples[idx]
-            return RoastActivityAttributes.SparkPoint(s: max(0, item.second), t: Int((item.beanTemp * 10.0).rounded()))
+        return chosen.sorted().compactMap { idx in
+            let item = validSamples[idx]
+            guard let t = safeTenths(item.beanTemp) else { return nil }
+            return RoastActivityAttributes.SparkPoint(s: max(0, item.second), t: t)
         }
     }
 
@@ -272,8 +281,9 @@ enum RoastActivitySnapshotBuilder {
     ) -> [RoastActivityAttributes.SparkPoint] {
         guard let temperatures, !temperatures.isEmpty, maxPoints >= 2 else { return [] }
         if temperatures.count <= maxPoints {
-            return temperatures.enumerated().map {
-                RoastActivityAttributes.SparkPoint(s: $0.offset, t: Int(($0.element * 10.0).rounded()))
+            return temperatures.enumerated().compactMap { offset, element in
+                guard let t = safeTenths(element) else { return nil }
+                return RoastActivityAttributes.SparkPoint(s: offset, t: t)
             }
         }
         let step = Double(temperatures.count - 1) / Double(maxPoints - 1)
@@ -281,7 +291,9 @@ enum RoastActivitySnapshotBuilder {
         points.reserveCapacity(maxPoints)
         for i in 0..<maxPoints {
             let idx = min(temperatures.count - 1, Int((Double(i) * step).rounded()))
-            points.append(RoastActivityAttributes.SparkPoint(s: idx, t: Int((temperatures[idx] * 10.0).rounded())))
+            if let t = safeTenths(temperatures[idx]) {
+                points.append(RoastActivityAttributes.SparkPoint(s: idx, t: t))
+            }
         }
         return points
     }
@@ -294,7 +306,7 @@ enum RoastActivitySnapshotBuilder {
             let half = max(span / 2 + pad, 120)
             return (mid - half, mid + half)
         }
-        let base = Int(((fallbackTemp ?? 150.0) * 10.0).rounded())
+        let base = safeTenths(fallbackTemp) ?? 1500
         return (base - 250, base + 250)
     }
 

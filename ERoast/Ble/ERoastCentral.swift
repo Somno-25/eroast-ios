@@ -262,6 +262,9 @@ final class ERoastCentral: NSObject, ObservableObject {
             return
         }
         guard central == nil else { return }
+        liveActivity.onDiagnostic = { [weak self] message in
+            self?.appendLog(message)
+        }
         liveActivity.cleanupStaleOnLaunch()
         central = CBCentralManager(delegate: self, queue: .main)
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "--"
@@ -683,7 +686,17 @@ final class ERoastCentral: NSObject, ObservableObject {
 
     private func saveRecord(finished: Bool) {
         guard !recording.recordDeletedByUser else { return }
-        let record = makeRecord(finished: finished)
+        saveRecord(snapshot: recording.snapshot(), finished: finished)
+    }
+
+    private func saveRecord(snapshot: RoastRecordingState.FinishedSnapshot, finished: Bool) {
+        let curveName = curves.curves.first { $0.id == snapshot.curveID }?.name
+        let record = snapshot.buildRecord(
+            finished: finished,
+            deviceName: connectedName,
+            curveName: curveName,
+            existing: roasts.item(with: snapshot.recordID)
+        )
         roasts.upsert(record)
         // 一锅结束时，如果配置了 Cloudflare Hub 且开启自动同步，则在后台上传一份（同锅不重复上传）
         if finished,
@@ -779,13 +792,19 @@ final class ERoastCentral: NSObject, ObservableObject {
             if let wind = initialWind {
                 try await self.writeRegister(address: RegisterMap.Address.windPower, value: wind)
             }
-            try await self.writeRegister(address: RegisterMap.Address.roastTime, value: 0)
             if curve == nil, (self.followState == .active || self.rorTakeoverActive) {
                 try await self.writeRegister(address: RegisterMap.Address.pid, value: 0)
             }
-            // 投豆：正式开始新一锅（先保存旧锅，再按本锅曲线 ID 初始化记录、清零 RoR 接管与自动化状态）
+            try await self.writeRegister(address: RegisterMap.Address.roastTime, value: 0)
+            // 投豆：计时清零确认后在同一 MainActor 回合内立刻切换新锅，避免轮询插队误判回卷
             if self.recording.canSaveProgress {
                 self.saveRecord(finished: true)
+            }
+            self.registers[RegisterMap.Address.roastTime] = 0
+            self.diagnostics.registers = self.registers
+            let zeroedTelemetry = Telemetry(registers: self.registers, temperatureOffset: self.currentOffset)
+            if zeroedTelemetry != self.telemetry {
+                self.telemetry = zeroedTelemetry
             }
             self.clearRoRTakeover()
             self.followCurveID = curve?.id
@@ -1565,11 +1584,11 @@ final class ERoastCentral: NSObject, ObservableObject {
             windPower: telemetry.windPower,
             isHeating: isHeating,
             isDemo: Demo.screen != nil,
-            defaultCurveID: activeCurveIDForNewRoast,
-            onFinishPrevious: { [self] in
-                self.saveRecord(finished: true)
-            }
+            defaultCurveID: activeCurveIDForNewRoast
         )
+        if let previous = outcome.finishedPrevious {
+            saveRecord(snapshot: previous, finished: true)
+        }
         if outcome.ignoredImplausibleJump {
             appendLog("忽略异常计时跳变（R2=\(second)）")
             return
