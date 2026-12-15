@@ -124,10 +124,37 @@ struct RoastRecord: Codable, Equatable, Identifiable {
         return Double(developmentSeconds) / Double(total) * 100
     }
 
+    /// 查询某秒最接近的实测豆温（用于复盘补标或微调事件点）
+    func beanTemp(at second: Int) -> Double? {
+        guard !samples.isEmpty else { return nil }
+        return samples.min(by: { abs($0.second - second) < abs($1.second - second) })?.beanTemp
+    }
+
+    /// 复盘补标或微调事件时间：自动按实测采样匹配对应豆温并按时间升序排列。
+    mutating func setEvent(_ kind: RoastEventKind, at second: Int) {
+        let clamped = max(0, min(durationSeconds, second))
+        let temp = beanTemp(at: clamped) ?? 0
+        if let idx = events.firstIndex(where: { $0.kind == kind }) {
+            events[idx].second = clamped
+            events[idx].beanTemp = temp
+        } else {
+            events.append(RoastEvent(second: clamped, beanTemp: temp, kind: kind))
+        }
+        events.sort { $0.second < $1.second }
+    }
+
+    /// 移除指定事件标记（用于复盘纠偏）
+    mutating func removeEvent(_ kind: RoastEventKind) {
+        events.removeAll { $0.kind == kind }
+    }
+
+    /// 全程有效 15 秒滑动 RoR 的算术均值（℃/min）
     var averageRoR: Double? {
         guard let first = samples.first, let last = samples.last,
               last.second > first.second, last.second - first.second >= 15 else { return nil }
-        return RoRTracker.series(from: samples).last?.ror
+        let points = RoRTracker.series(from: samples)
+        guard !points.isEmpty else { return nil }
+        return points.reduce(0.0) { $0 + $1.ror } / Double(points.count)
     }
 
     /// 一爆前后关键指标（全热风烘豆机核心复盘维度）

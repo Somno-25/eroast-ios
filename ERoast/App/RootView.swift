@@ -114,6 +114,9 @@ struct RootView: View {
             showSettings = true
             Task { await macUpdater.checkForUpdates(silentIfUpToDate: false) }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .eroastOpenSettings)) { _ in
+            showSettings = true
+        }
         #endif
         .onChange(of: scenePhase) { _, phase in
             // 切到后台时先把记录存一份，免得进程被结束后数据丢失
@@ -232,6 +235,27 @@ struct RootView: View {
             tabPicker(isWide: isWide)
 
             if isWide {
+                if central.isRecording && tab != .roast {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.18)) { tab = .roast }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Circle().fill(Theme.accent).frame(width: 6, height: 6)
+                            Text("\(Format.temp(central.telemetry?.beanTemp))℃ · \(Format.clock(central.telemetry?.seconds))")
+                                .font(Theme.number(12, .semibold))
+                                .foregroundStyle(Theme.fg)
+                        }
+                        .padding(.horizontal, 11)
+                        .frame(height: 30)
+                        .background(
+                            Capsule()
+                                .fill(Theme.accent.opacity(0.14))
+                                .overlay(Capsule().stroke(Theme.accent.opacity(0.35), lineWidth: 0.5))
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("返回实时烘焙监控")
+                }
                 Spacer(minLength: 8)
             }
 
@@ -257,6 +281,7 @@ struct RootView: View {
             IconButton(systemName: "gearshape") {
                 showSettings = true
             }
+            .accessibilityLabel("设置")
         }
         .padding(.horizontal, isWide ? 18 : 20)
         .padding(.top, isWide ? 10 : 12)
@@ -335,4 +360,5 @@ struct RootView: View {
 extension Notification.Name {
     static let eroastSwitchTab = Notification.Name("com.somno25.eroast.switchTab")
     static let eroastCheckUpdate = Notification.Name("com.somno25.eroast.checkUpdate")
+    static let eroastOpenSettings = Notification.Name("com.somno25.eroast.openSettings")
 }

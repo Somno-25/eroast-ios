@@ -81,4 +81,42 @@ final class RoastRecordTests: XCTestCase {
         record.weightOutGrams = 110
         XCTAssertNil(record.weightLossPercent)
     }
+
+    func testAverageRoRComputesTrueMeanAcrossRoast() {
+        // 前 60s 每秒升 0.3℃（18℃/min），后 60s 每秒升 0.1℃（6℃/min）
+        // 末点瞬时 RoR 为 6.0，但全程均值显著高于 6.0
+        var samples: [RoastSample] = []
+        var temp = 100.0
+        for sec in 0...120 {
+            samples.append(RoastSample(second: sec, beanTemp: temp))
+            temp += sec < 60 ? 0.3 : 0.1
+        }
+        let rec = RoastRecord(startedAt: Date(timeIntervalSince1970: 1_700_000_000), deviceName: "E-Meter", samples: samples)
+        let avg = rec.averageRoR ?? 0
+        XCTAssertGreaterThan(avg, 10.0)
+        XCTAssertLessThan(avg, 14.0)
+    }
+
+    func testRetroactiveSetAndRemoveEventUpdatesTempAndRecalculatesDTR() {
+        var rec = record(seconds: 600)
+        rec.setEvent(.drop, at: 600)
+        XCTAssertNil(rec.developmentPercent)
+
+        // 复盘补标一爆在 480s：自动查豆温（60 + 480*0.2 = 156.0℃）并立刻算出 DTR = 20%
+        rec.setEvent(.firstCrack, at: 480)
+        XCTAssertEqual(rec.firstCrack?.second, 480)
+        XCTAssertEqual(rec.firstCrack?.beanTemp ?? 0, 156.0, accuracy: 0.01)
+        XCTAssertEqual(rec.developmentSeconds, 120)
+        XCTAssertEqual(rec.developmentPercent ?? 0, 20.0, accuracy: 0.01)
+
+        // 微调一爆到 450s：DTR 实时重算为 25%
+        rec.setEvent(.firstCrack, at: 450)
+        XCTAssertEqual(rec.firstCrack?.second, 450)
+        XCTAssertEqual(rec.developmentPercent ?? 0, 25.0, accuracy: 0.01)
+
+        // 移除一爆后发展率归 nil
+        rec.removeEvent(.firstCrack)
+        XCTAssertNil(rec.firstCrack)
+        XCTAssertNil(rec.developmentPercent)
+    }
 }

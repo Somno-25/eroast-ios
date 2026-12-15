@@ -32,6 +32,12 @@ struct ERoastApp: App {
         #if os(macOS)
         .defaultSize(width: 1180, height: 720)
         .commands {
+            CommandGroup(replacing: .appSettings) {
+                Button("设置…") {
+                    NotificationCenter.default.post(name: .eroastOpenSettings, object: nil)
+                }
+                .keyboardShortcut(",", modifiers: .command)
+            }
             CommandGroup(after: .appInfo) {
                 Button("检查更新…") {
                     NotificationCenter.default.post(name: .eroastCheckUpdate, object: nil)

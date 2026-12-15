@@ -22,6 +22,7 @@ struct RecordsView: View {
         return roasts.roasts.filter {
             $0.beanName.localizedCaseInsensitiveContains(query)
                 || $0.note.localizedCaseInsensitiveContains(query)
+                || $0.deviceName.localizedCaseInsensitiveContains(query)
         }
     }
 
@@ -46,7 +47,21 @@ struct RecordsView: View {
                 if roasts.roasts.isEmpty {
                     empty
                 } else {
-                    list
+                    VStack(spacing: 0) {
+                        searchField
+                            .padding(.horizontal, 16)
+                            .padding(.top, 4)
+                            .padding(.bottom, 8)
+                        if filteredRoasts.isEmpty {
+                            Text("没有匹配的记录")
+                                .font(Theme.text(13))
+                                .foregroundStyle(Theme.fg3)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        } else {
+                            list
+                        }
+                    }
+                    .background(Theme.bg)
                 }
             }
             .erHideNavBar()
@@ -62,29 +77,34 @@ struct RecordsView: View {
         }
     }
 
+    private var searchField: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 12))
+                .foregroundStyle(Theme.fg3)
+            TextField("按豆名、备注或设备筛选…", text: $searchText)
+                .font(Theme.text(12))
+                .foregroundStyle(Theme.fg)
+                .textFieldStyle(.plain)
+            if !searchText.isEmpty {
+                Button { searchText = "" } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.fg3)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("清空搜索")
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Capsule().fill(Theme.fill))
+    }
+
     private var wideSplitBody: some View {
         HStack(spacing: 0) {
             VStack(spacing: 10) {
-                HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 12))
-                        .foregroundStyle(Theme.fg3)
-                    TextField("按豆名或备注筛选…", text: $searchText)
-                        .font(Theme.text(12))
-                        .foregroundStyle(Theme.fg)
-                        .textFieldStyle(.plain)
-                    if !searchText.isEmpty {
-                        Button { searchText = "" } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 12))
-                                .foregroundStyle(Theme.fg3)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(Capsule().fill(Theme.fill))
+                searchField
 
                 if filteredRoasts.isEmpty {
                     Text(roasts.roasts.isEmpty ? "还没有烘焙记录" : "没有匹配的记录")
@@ -154,7 +174,7 @@ struct RecordsView: View {
 
     private var list: some View {
         List {
-            ForEach(roasts.roasts) { record in
+            ForEach(filteredRoasts) { record in
                 NavigationLink(value: record.id) {
                     row(record)
                 }
@@ -163,7 +183,7 @@ struct RecordsView: View {
                 .listRowInsets(EdgeInsets(top: 14, leading: 20, bottom: 14, trailing: 20))
             }
             .onDelete { offsets in
-                let snapshot = roasts.roasts
+                let snapshot = filteredRoasts
                 let removed = offsets.compactMap { $0 < snapshot.count ? snapshot[$0] : nil }
                 for record in removed {
                     central.noteRecordDeleted(record.id)
@@ -249,6 +269,19 @@ struct RoastDetailView: View {
     @State private var weightInText = ""
     @State private var weightOutText = ""
     @State private var isDeleted = false
+    /// 主副图联动查点秒数（拖动曲线同时显示 RoR/火风游标，且可一键套用到复盘补标事件）
+    @State private var scrubbedSecond: Double?
+    /// 复盘叠加对照曲线（可选目标曲线库或另一锅历史记录）
+    @State private var comparisonCurve: RoastCurve?
+    /// 正在补标或微调的事件类型
+    @State private var editingEventKind: RoastEventKind?
+    @State private var eventsModified = false
+
+    private static let editableEventKinds: [RoastEventKind] = [.drying, .firstCrack, .firstCrackEnd, .secondCrack, .drop]
+
+    private var isLiveActiveRecord: Bool {
+        central.isRecording && central.liveRecord.id == recordID
+    }
 
     var body: some View {
         Group {
@@ -322,6 +355,9 @@ struct RoastDetailView: View {
         latest.weightInGrams = edited.weightInGrams
         latest.weightOutGrams = edited.weightOutGrams
         latest.note = edited.note
+        if eventsModified && !isLiveActiveRecord {
+            latest.events = edited.events
+        }
         roasts.upsert(latest)
         exportURLs = exportLinks(for: latest)
     }
@@ -350,10 +386,22 @@ struct RoastDetailView: View {
                     }
                 }
 
-                RoastChart(samples: record.samples, showsTarget: true, events: record.events, height: embeddedInSplit ? 250 : 210)
+                comparisonToolbar(for: record)
+
+                RoastChart(samples: record.samples,
+                           showsTarget: comparisonCurve == nil,
+                           curve: comparisonCurve,
+                           events: record.events,
+                           height: embeddedInSplit ? 250 : 210,
+                           externalSelectedSecond: $scrubbedSecond)
                 RoastLanes(samples: record.samples,
-                           xMax: RoastChart.xMax(samples: record.samples, curve: nil),
-                           horizontal: embeddedInSplit)
+                           xMax: RoastChart.xMax(samples: record.samples, curve: comparisonCurve),
+                           horizontal: embeddedInSplit,
+                           selectedSecond: scrubbedSecond)
+
+                if !isLiveActiveRecord && !record.samples.isEmpty {
+                    retroactiveEventsSection(record)
+                }
 
                 if embeddedInSplit {
                     HStack(alignment: .top, spacing: 24) {
@@ -380,6 +428,165 @@ struct RoastDetailView: View {
             .padding(.top, embeddedInSplit ? 18 : 30)
             .padding(.bottom, 32)
         }
+    }
+
+    // MARK: - 复盘曲线叠加对照与事件补标
+
+    private func comparisonToolbar(for record: RoastRecord) -> some View {
+        let otherRoasts = roasts.roasts.filter { $0.id != record.id && $0.samples.count >= 2 }
+        return HStack(spacing: 8) {
+            Text("叠加对照")
+                .font(Theme.text(11))
+                .foregroundStyle(Theme.fg3)
+            Menu {
+                Button("关闭对照") { comparisonCurve = nil }
+                if !curves.curves.isEmpty {
+                    Section("目标曲线库") {
+                        ForEach(curves.curves.prefix(12)) { curve in
+                            Button(curve.name) { comparisonCurve = curve }
+                        }
+                    }
+                }
+                if !otherRoasts.isEmpty {
+                    Section("历史记录对比") {
+                        ForEach(otherRoasts.prefix(12)) { past in
+                            let label = past.beanName.isEmpty ? Format.dateTime(past.startedAt) : "\(past.beanName)（\(Format.day(past.startedAt))）"
+                            Button(label) {
+                                var converted = RoastCurve.from(record: past)
+                                converted.name = label
+                                comparisonCurve = converted
+                            }
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Text(comparisonCurve?.name ?? "选择曲线或历史锅次")
+                        .font(Theme.text(12, .medium))
+                        .foregroundStyle(comparisonCurve != nil ? Theme.accent : Theme.fg2)
+                        .lineLimit(1)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(Theme.fg3)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(Capsule().fill(Theme.fill))
+            }
+            if comparisonCurve != nil {
+                Button {
+                    comparisonCurve = nil
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 14))
+                        .foregroundStyle(Theme.fg3)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("清除对照曲线")
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func retroactiveEventsSection(_ record: RoastRecord) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("复盘事件补标 / 微调")
+                    .font(Theme.text(11, .medium))
+                    .foregroundStyle(Theme.fg3)
+                Spacer()
+                if editingEventKind != nil {
+                    Button("收起") { editingEventKind = nil }
+                        .font(Theme.text(11))
+                        .foregroundStyle(Theme.fg2)
+                        .buttonStyle(.plain)
+                }
+            }
+            HStack(spacing: 6) {
+                ForEach(Self.editableEventKinds) { kind in
+                    let event = record.event(kind)
+                    let isEditing = editingEventKind == kind
+                    Button {
+                        if editingEventKind == kind {
+                            editingEventKind = nil
+                        } else {
+                            editingEventKind = kind
+                            if event == nil {
+                                let defaultSec = scrubbedSecond.map { Int($0.rounded()) }
+                                    ?? min(record.durationSeconds, max(1, record.durationSeconds / 2))
+                                applyRetroactiveEvent(kind, at: defaultSec)
+                            }
+                        }
+                    } label: {
+                        VStack(spacing: 2) {
+                            Text(kind.label)
+                                .font(Theme.text(11, event != nil ? .semibold : .medium))
+                                .lineLimit(1)
+                            Text(event.map { Format.clock($0.second) } ?? "+ 补标")
+                                .font(Theme.number(10))
+                                .opacity(event != nil ? 0.9 : 0.6)
+                        }
+                        .foregroundStyle(event != nil ? Theme.bg : Theme.fg2)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                        .background(
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .fill(event != nil ? Theme.fg : Theme.fill)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                        .stroke(isEditing ? Theme.accent : Color.clear, lineWidth: 1.5)
+                                )
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            if let kind = editingEventKind, let event = record.event(kind) {
+                HStack(spacing: 8) {
+                    Text("\(kind.label) · \(Format.clock(event.second)) · \(Format.temp(event.beanTemp))℃")
+                        .font(Theme.number(12, .medium))
+                        .foregroundStyle(Theme.fg)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    eventAdjustPill("-5s") { applyRetroactiveEvent(kind, at: event.second - 5) }
+                    eventAdjustPill("-1s") { applyRetroactiveEvent(kind, at: event.second - 1) }
+                    eventAdjustPill("+1s") { applyRetroactiveEvent(kind, at: event.second + 1) }
+                    eventAdjustPill("+5s") { applyRetroactiveEvent(kind, at: event.second + 5) }
+                    if let scrubbed = scrubbedSecond {
+                        eventAdjustPill("用查点") { applyRetroactiveEvent(kind, at: Int(scrubbed.rounded())) }
+                    }
+                    Button("移除") {
+                        eventsModified = true
+                        update { $0.removeEvent(kind) }
+                        editingEventKind = nil
+                    }
+                    .font(Theme.text(11, .medium))
+                    .foregroundStyle(Theme.red)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Capsule().fill(Theme.red.opacity(0.12)))
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.fill.opacity(0.7)))
+            }
+        }
+    }
+
+    private func eventAdjustPill(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(title, action: action)
+            .font(Theme.number(11, .medium))
+            .foregroundStyle(Theme.fg)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 4)
+            .background(Capsule().fill(Theme.panel))
+            .buttonStyle(.plain)
+    }
+
+    private func applyRetroactiveEvent(_ kind: RoastEventKind, at second: Int) {
+        eventsModified = true
+        update { $0.setEvent(kind, at: second) }
     }
 
     // MARK: - 统计
@@ -430,7 +637,7 @@ struct RoastDetailView: View {
             }
             if let ror = record.averageRoR {
                 Hairline()
-                DataRow(label: "末段升温率", value: String(format: "%.1f ℃/min", ror))
+                DataRow(label: "平均升温率", value: String(format: "%.1f ℃/min", ror))
             }
             if let loss = record.weightLossPercent {
                 Hairline()

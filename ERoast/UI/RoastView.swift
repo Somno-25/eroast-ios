@@ -17,57 +17,14 @@ struct RoastView: View {
     @FocusState private var focusedPowerAddress: Int?
     /// 点击键盘「完成」时递增，仅由 PowerField 响应提交，失焦不再误发半截输入
     @State private var powerCommitToken = 0
-    @State private var pendingAction: PendingControlAction?
-    @State private var pendingAutomationDisable: PendingAutomationDisable?
-
-    private enum PendingControlAction: Identifiable {
-        case stop
-        case drop
-        case reCharge
-
-        var id: String {
-            switch self {
-            case .stop: return "stop"
-            case .drop: return "drop"
-            case .reCharge: return "reCharge"
-            }
-        }
-
-        var title: String {
-            switch self {
-            case .stop: return "确认停止烘焙？将关闭火力并结束本锅记录。"
-            case .drop: return "确认立即排豆？机器将打开排豆口并标记出豆。"
-            case .reCharge: return "正在烘焙记录中，重新投豆将清零计时并开启新一锅。"
-            }
-        }
-
-        var confirmLabel: String {
-            switch self {
-            case .stop: return "确认停止"
-            case .drop: return "确认排豆"
-            case .reCharge: return "重新投豆"
-            }
-        }
-    }
-
-    private enum PendingAutomationDisable: Identifiable {
-        case autoWind
-        case autoDrop
-
-        var id: String {
-            switch self {
-            case .autoWind: return "autoWind"
-            case .autoDrop: return "autoDrop"
-            }
-        }
-
-        var title: String {
-            switch self {
-            case .autoWind: return "关闭「到温自动切风」？"
-            case .autoDrop: return "关闭「自动排豆」？"
-            }
-        }
-    }
+    /// 独立绑定到各触发按钮的确认弹窗状态，确保 iOS 26+ Liquid Glass 气泡紧贴所点按钮弹出，不遮挡顶部豆温
+    @State private var confirmStop = false
+    @State private var confirmDrop = false
+    @State private var confirmReCharge = false
+    @State private var confirmDisableAutoWind = false
+    @State private var confirmDisableAutoDrop = false
+    /// 主温度图与下方 RoR/火风小图共享的联动查点秒数
+    @State private var scrubbedSecond: Double?
 
     private static let quickEvents: [RoastEventKind] = [.drying, .firstCrack, .firstCrackEnd, .secondCrack, .drop]
 
@@ -116,51 +73,16 @@ struct RoastView: View {
     }
 
     var body: some View {
-        Group {
-            if isWide {
-                wideBody
-            } else {
-                compactBody
-            }
-        }
-        .confirmationDialog(
-            pendingAction?.title ?? "",
-            isPresented: Binding(
-                get: { pendingAction != nil },
-                set: { if !$0 { pendingAction = nil } }
-            ),
-            titleVisibility: .visible
-        ) {
-            if let action = pendingAction {
-                Button(action.confirmLabel, role: .destructive) {
-                    executeConfirmed(action)
-                }
-            }
-            Button("取消", role: .cancel) {}
-        }
-        .confirmationDialog(
-            pendingAutomationDisable?.title ?? "",
-            isPresented: Binding(
-                get: { pendingAutomationDisable != nil },
-                set: { if !$0 { pendingAutomationDisable = nil } }
-            ),
-            titleVisibility: .visible
-        ) {
-            if let target = pendingAutomationDisable {
-                Button("立即关闭", role: .destructive) {
-                    switch target {
-                    case .autoWind: settings.autoWindEnabled = false
-                    case .autoDrop: settings.autoDropEnabled = false
-                    }
-                }
-            }
-            Button("保持开启", role: .cancel) {}
+        if isWide {
+            wideBody
+        } else {
+            compactBody
         }
     }
 
     private func triggerStop() {
         if central.isRecording {
-            pendingAction = .stop
+            confirmStop = true
         } else {
             central.stopRoasting()
         }
@@ -168,7 +90,7 @@ struct RoastView: View {
 
     private func triggerDrop() {
         if central.isRecording {
-            pendingAction = .drop
+            confirmDrop = true
         } else {
             central.dropBeans()
         }
@@ -176,17 +98,9 @@ struct RoastView: View {
 
     private func triggerCharge() {
         if central.isRecording {
-            pendingAction = .reCharge
+            confirmReCharge = true
         } else {
             central.charge()
-        }
-    }
-
-    private func executeConfirmed(_ action: PendingControlAction) {
-        switch action {
-        case .stop: central.stopRoasting()
-        case .drop: central.dropBeans()
-        case .reCharge: central.charge()
         }
     }
 
@@ -246,7 +160,8 @@ struct RoastView: View {
                                showsTarget: central.rorTakeoverActive || (settings.showsTargetLine && central.selectedCurve == nil),
                                curve: central.selectedCurve,
                                events: central.events,
-                               height: nil)
+                               height: nil,
+                               externalSelectedSecond: $scrubbedSecond)
                         .padding(12)
                         .background(
                             RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -255,7 +170,7 @@ struct RoastView: View {
                         )
                         .layoutPriority(1)
 
-                    RoastLanes(samples: central.samples, xMax: xMax, horizontal: true)
+                    RoastLanes(samples: central.samples, xMax: xMax, horizontal: true, selectedSecond: scrubbedSecond)
 
                     if isReady || !central.events.isEmpty {
                         recordingBar
@@ -381,6 +296,7 @@ struct RoastView: View {
                                 .background(Circle().fill(Theme.panel))
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel("降低目标 RoR")
                         .disabled(!isReady)
                         Text(String(format: "%.1f", central.targetRoR))
                             .font(Theme.number(12, .semibold))
@@ -394,6 +310,7 @@ struct RoastView: View {
                                 .background(Circle().fill(Theme.panel))
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel("提高目标 RoR")
                         .disabled(!isReady)
                     }
                     Button(central.rorTakeoverActive ? "退出" : "接管") {
@@ -416,7 +333,7 @@ struct RoastView: View {
             .padding(12)
             .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.fill))
 
-            // 2×2 核心机器控制胶囊（烘焙中突出「排豆」、弱化「投豆」，并启用确认防误触）
+            // 2×2 核心机器控制胶囊（烘焙中突出「排豆」、弱化「投豆」，每个确认弹窗紧贴对应按钮弹出）
             let gridColumns = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
             LazyVGrid(columns: gridColumns, spacing: 10) {
                 CapsuleButton("启动", enabled: isReady, tint: sending("启动烘焙") ? Theme.accent : nil) {
@@ -425,11 +342,23 @@ struct RoastView: View {
                 CapsuleButton("投豆", style: central.isRecording ? .secondary : .primary, enabled: isReady, tint: sending("投豆") ? Theme.accent : nil) {
                     triggerCharge()
                 }
+                .confirmationDialog("正在烘焙记录中，重新投豆将清零计时并开启新一锅。", isPresented: $confirmReCharge, titleVisibility: .visible) {
+                    Button("重新投豆", role: .destructive) { central.charge() }
+                    Button("取消", role: .cancel) {}
+                }
                 CapsuleButton("排豆", style: central.isRecording ? .primary : .secondary, enabled: isReady, tint: sending("排豆") ? Theme.accent : nil) {
                     triggerDrop()
                 }
+                .confirmationDialog("确认立即排豆？机器将打开排豆口并标记出豆。", isPresented: $confirmDrop, titleVisibility: .visible) {
+                    Button("确认排豆", role: .destructive) { central.dropBeans() }
+                    Button("取消", role: .cancel) {}
+                }
                 CapsuleButton("停止", style: .danger, enabled: isReady, tint: sending("停止") ? Theme.accent : nil) {
                     triggerStop()
+                }
+                .confirmationDialog("确认停止烘焙？将关闭火力并结束本锅记录。", isPresented: $confirmStop, titleVisibility: .visible) {
+                    Button("确认停止", role: .destructive) { central.stopRoasting() }
+                    Button("取消", role: .cancel) {}
                 }
             }
 
@@ -628,7 +557,7 @@ struct RoastView: View {
             HStack(spacing: 8) {
                 if settings.autoWindEnabled {
                     Button {
-                        pendingAutomationDisable = .autoWind
+                        confirmDisableAutoWind = true
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: "wind")
@@ -645,6 +574,10 @@ struct RoastView: View {
                         .background(Capsule().fill(Theme.fill))
                     }
                     .buttonStyle(.plain)
+                    .confirmationDialog("关闭「到温自动切风」？", isPresented: $confirmDisableAutoWind, titleVisibility: .visible) {
+                        Button("立即关闭", role: .destructive) { settings.autoWindEnabled = false }
+                        Button("保持开启", role: .cancel) {}
+                    }
                 }
                 if settings.autoDropEnabled {
                     let dropSummary: String = {
@@ -654,7 +587,7 @@ struct RoastView: View {
                         return parts.isEmpty ? "已开启" : parts.joined(separator: " / ")
                     }()
                     Button {
-                        pendingAutomationDisable = .autoDrop
+                        confirmDisableAutoDrop = true
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: "bolt.fill")
@@ -675,6 +608,10 @@ struct RoastView: View {
                         )
                     }
                     .buttonStyle(.plain)
+                    .confirmationDialog("关闭「自动排豆」？", isPresented: $confirmDisableAutoDrop, titleVisibility: .visible) {
+                        Button("立即关闭", role: .destructive) { settings.autoDropEnabled = false }
+                        Button("保持开启", role: .cancel) {}
+                    }
                 }
                 Spacer(minLength: 0)
             }
@@ -760,9 +697,10 @@ struct RoastView: View {
                        showsTarget: central.rorTakeoverActive || (settings.showsTargetLine && central.selectedCurve == nil),
                        curve: central.selectedCurve,
                        events: central.events,
-                       height: nil)
+                       height: nil,
+                       externalSelectedSecond: $scrubbedSecond)
                 .layoutPriority(1)
-            RoastLanes(samples: central.samples, xMax: xMax)
+            RoastLanes(samples: central.samples, xMax: xMax, selectedSecond: scrubbedSecond)
             if isReady || !central.events.isEmpty {
                 recordingBar
             }
@@ -816,6 +754,7 @@ struct RoastView: View {
                                 .background(Circle().fill(Theme.fill))
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel("降低目标 RoR")
                         Button { central.adjustTargetRoR(by: 0.5) } label: {
                             Image(systemName: "plus")
                                 .font(.system(size: 10, weight: .semibold))
@@ -824,6 +763,7 @@ struct RoastView: View {
                                 .background(Circle().fill(Theme.fill))
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel("提高目标 RoR")
                     }
                     Button(central.rorTakeoverActive ? "退出" : "接管") {
                         if central.rorTakeoverActive {
@@ -942,11 +882,23 @@ struct RoastView: View {
                 CapsuleButton("投豆", style: central.isRecording ? .secondary : .primary, tint: sending("投豆") ? Theme.accent : nil) {
                     triggerCharge()
                 }
+                .confirmationDialog("正在烘焙记录中，重新投豆将清零计时并开启新一锅。", isPresented: $confirmReCharge, titleVisibility: .visible) {
+                    Button("重新投豆", role: .destructive) { central.charge() }
+                    Button("取消", role: .cancel) {}
+                }
                 CapsuleButton("排豆", style: central.isRecording ? .primary : .secondary, tint: sending("排豆") ? Theme.accent : nil) {
                     triggerDrop()
                 }
+                .confirmationDialog("确认立即排豆？机器将打开排豆口并标记出豆。", isPresented: $confirmDrop, titleVisibility: .visible) {
+                    Button("确认排豆", role: .destructive) { central.dropBeans() }
+                    Button("取消", role: .cancel) {}
+                }
                 CapsuleButton("停止", style: .danger, tint: sending("停止") ? Theme.accent : nil) {
                     triggerStop()
+                }
+                .confirmationDialog("确认停止烘焙？将关闭火力并结束本锅记录。", isPresented: $confirmStop, titleVisibility: .visible) {
+                    Button("确认停止", role: .destructive) { central.stopRoasting() }
+                    Button("取消", role: .cancel) {}
                 }
             }
             HStack(alignment: .top, spacing: 20) {
@@ -999,7 +951,7 @@ struct RoastView: View {
         .frame(maxWidth: .infinity)
     }
 
-    private func stepButton(_ symbol: String, enabled: Bool = true, action: @escaping () -> Void) -> some View {
+    private func stepButton(_ symbol: String, enabled: Bool = true, label: String = "", action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 12, weight: .medium))
@@ -1009,6 +961,7 @@ struct RoastView: View {
                 .contentShape(Circle())
         }
         .buttonStyle(PressFeedback())
+        .accessibilityLabel(label.isEmpty ? (symbol == "minus" ? "减小" : "增大") : label)
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.35)
     }

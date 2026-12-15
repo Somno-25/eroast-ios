@@ -12,8 +12,18 @@ struct RoastChart: View {
     var events: [RoastEvent] = []
     /// 固定高度；nil 时自动撑满可用垂直空间（主页用来消除事件栏与底栏之间的空白）
     var height: CGFloat? = 210
+    /// 可选外部查点绑定：传入后可与下方 `RoastLanes` 同步联动竖线和读数
+    var externalSelectedSecond: Binding<Double?>? = nil
 
-    @State private var selectedSecond: Double?
+    @State private var internalSelectedSecond: Double?
+
+    private var selectedSecondBinding: Binding<Double?> {
+        externalSelectedSecond ?? $internalSelectedSecond
+    }
+
+    private var activeSelectedSecond: Double? {
+        externalSelectedSecond?.wrappedValue ?? internalSelectedSecond
+    }
 
     /// 图上的一条线
     private struct Series: Identifiable {
@@ -70,8 +80,8 @@ struct RoastChart: View {
     }
 
     private var selectedSample: RoastSample? {
-        guard let selectedSecond, !samples.isEmpty else { return nil }
-        let target = Int(selectedSecond.rounded())
+        guard let activeSelectedSecond, !samples.isEmpty else { return nil }
+        let target = Int(activeSelectedSecond.rounded())
         return samples.min(by: { abs($0.second - target) < abs($1.second - target) })
     }
 
@@ -112,7 +122,7 @@ struct RoastChart: View {
                     .symbolSize(40)
             }
         }
-        .chartXSelection(value: $selectedSecond)
+        .chartXSelection(value: selectedSecondBinding)
         .chartForegroundStyleScale([
             "豆温": Theme.accent,
             "目标曲线": Theme.fg3.opacity(0.7),
@@ -190,10 +200,10 @@ struct RoastChart: View {
                             switch phase {
                             case .active(let location):
                                 if let sec: Double = proxy.value(atX: location.x) {
-                                    selectedSecond = max(0, min(Double(xMax), sec))
+                                    selectedSecondBinding.wrappedValue = max(0, min(Double(xMax), sec))
                                 }
                             case .ended:
-                                selectedSecond = nil
+                                selectedSecondBinding.wrappedValue = nil
                             }
                         }
                     #endif
@@ -313,28 +323,45 @@ struct RoastChart: View {
         .stroke(color, lineWidth: width)
     }
 
+    private func rorAt(second: Int) -> Double? {
+        let windowStart = second - RoRTracker.windowSeconds
+        let slice = samples.filter { $0.second >= windowStart && $0.second <= second }
+        guard slice.count >= 2 else { return nil }
+        var tracker = RoRTracker()
+        for s in slice {
+            tracker.add(second: s.second, beanTemp: s.beanTemp)
+        }
+        return tracker.value
+    }
+
     private func scrubBadge(_ sample: RoastSample) -> some View {
         var parts = [
             Format.clock(sample.second),
-            "\(Format.temp(sample.beanTemp)) ℃",
+            "\(Format.temp(sample.beanTemp))℃",
         ]
         if let nearEvent = events.first(where: { abs($0.second - sample.second) <= 8 }) {
             parts.append(nearEvent.kind.label)
         } else if let nearMarker = curve?.markers.first(where: { abs($0.second - sample.second) <= 8 }) {
             parts.append("参考:\(nearMarker.label)")
         }
+        if let ror = rorAt(second: sample.second) {
+            parts.append(String(format: "RoR %+.1f", ror))
+        }
         if let target = curve?.target(at: sample.second) ?? sample.targetTemp {
-            parts.append("目标 \(Format.temp(target))")
+            let delta = sample.beanTemp - target
+            parts.append(String(format: "Δ%+.1f℃", delta))
         }
         if let fire = sample.firePower {
-            parts.append("火 \(Int(fire.rounded()))%")
+            parts.append("火\(Int(fire.rounded()))%")
         }
         if let wind = sample.windPower {
-            parts.append("风 \(Int(wind.rounded()))%")
+            parts.append("风\(Int(wind.rounded()))%")
         }
         return Text(parts.joined(separator: " · "))
             .font(Theme.number(11, .medium))
             .foregroundStyle(Theme.fg)
+            .lineLimit(1)
+            .minimumScaleFactor(0.85)
             .padding(.horizontal, 10)
             .padding(.vertical, 4)
             .background(Capsule().fill(Theme.panel).overlay(Capsule().stroke(Theme.line2, lineWidth: 0.5)))
@@ -370,6 +397,8 @@ struct RoastLanes: View {
     var xMax: Int
     /// 宽屏横板模式下将 RoR 与火/风小图横向并排，给主温度图留出更大画幅
     var horizontal: Bool = false
+    /// 与主温度图联动的查点秒数（拖动主图时同步画竖线并切换读数）
+    var selectedSecond: Double? = nil
 
     private struct RoRPoint: Identifiable {
         let second: Double
@@ -402,8 +431,14 @@ struct RoastLanes: View {
         return list
     }
 
-    private var latestFire: Double? { samples.last(where: { $0.firePower != nil })?.firePower }
-    private var latestWind: Double? { samples.last(where: { $0.windPower != nil })?.windPower }
+    private var activeSample: RoastSample? {
+        guard let selectedSecond, !samples.isEmpty else { return nil }
+        let target = Int(selectedSecond.rounded())
+        return samples.min(by: { abs($0.second - target) < abs($1.second - target) })
+    }
+
+    private var latestFire: Double? { activeSample?.firePower ?? samples.last(where: { $0.firePower != nil })?.firePower }
+    private var latestWind: Double? { activeSample?.windPower ?? samples.last(where: { $0.windPower != nil })?.windPower }
 
     private func rorDomainAndTicks(for points: [RoRPoint]) -> (ClosedRange<Double>, [Double]) {
         let values = points.map(\.value)
@@ -446,18 +481,31 @@ struct RoastLanes: View {
 
     private func rorLane(points: [RoRPoint], domain: ClosedRange<Double>, ticks: [Double], chartHeight: CGFloat) -> some View {
         let isSinglePoint = points.count == 1
+        let shownRoR: Double? = {
+            if let selectedSecond, !points.isEmpty {
+                return points.min(by: { abs($0.second - selectedSecond) < abs($1.second - selectedSecond) })?.value
+            }
+            return points.last?.value
+        }()
         return VStack(alignment: .leading, spacing: 4) {
             legendItem("升温率", color: Theme.fg,
-                       value: points.last.map { String(format: "%.1f", $0.value) } ?? "--", unit: "℃/min")
-            Chart(points) { point in
-                if isSinglePoint {
-                    PointMark(x: .value("时间", point.second), y: .value("升温率", point.value))
-                        .foregroundStyle(Theme.fg)
-                } else {
-                    LineMark(x: .value("时间", point.second), y: .value("升温率", point.value))
-                        .foregroundStyle(Theme.fg)
-                        .lineStyle(StrokeStyle(lineWidth: 1.5))
-                        .interpolationMethod(.linear)
+                       value: shownRoR.map { String(format: "%.1f", $0) } ?? "--", unit: "℃/min")
+            Chart {
+                ForEach(points) { point in
+                    if isSinglePoint {
+                        PointMark(x: .value("时间", point.second), y: .value("升温率", point.value))
+                            .foregroundStyle(Theme.fg)
+                    } else {
+                        LineMark(x: .value("时间", point.second), y: .value("升温率", point.value))
+                            .foregroundStyle(Theme.fg)
+                            .lineStyle(StrokeStyle(lineWidth: 1.5))
+                            .interpolationMethod(.linear)
+                    }
+                }
+                if let selectedSecond {
+                    RuleMark(x: .value("选中", selectedSecond))
+                        .foregroundStyle(Theme.fg2.opacity(0.45))
+                        .lineStyle(StrokeStyle(lineWidth: 1))
                 }
             }
             .chartXScale(domain: 0...xMax)
@@ -489,15 +537,22 @@ struct RoastLanes: View {
                            value: latestWind.map { String(format: "%.0f", $0) } ?? "--", unit: "%")
                 Spacer(minLength: 0)
             }
-            Chart(powerPoints) { point in
-                LineMark(
-                    x: .value("时间", point.second),
-                    y: .value("百分比", point.value),
-                    series: .value("系列", point.series)
-                )
-                .foregroundStyle(by: .value("系列", point.series))
-                .lineStyle(StrokeStyle(lineWidth: 1.5))
-                .interpolationMethod(.linear)
+            Chart {
+                ForEach(powerPoints) { point in
+                    LineMark(
+                        x: .value("时间", point.second),
+                        y: .value("百分比", point.value),
+                        series: .value("系列", point.series)
+                    )
+                    .foregroundStyle(by: .value("系列", point.series))
+                    .lineStyle(StrokeStyle(lineWidth: 1.5))
+                    .interpolationMethod(.linear)
+                }
+                if let selectedSecond {
+                    RuleMark(x: .value("选中", selectedSecond))
+                        .foregroundStyle(Theme.fg2.opacity(0.45))
+                        .lineStyle(StrokeStyle(lineWidth: 1))
+                }
             }
             .chartForegroundStyleScale([
                 "火力": Theme.accent,
@@ -540,23 +595,46 @@ struct RoastLanes: View {
     }
 }
 
-/// 曲线列表里的小缩略图
+/// 曲线列表里的小缩略图（均匀降采样至 ≤60 点，避免长列表渲染上万个 AreaMark 掉帧）
 struct CurvePreview: View {
     let curve: RoastCurve
 
+    private var previewPoints: [(second: Int, temp: Double)] {
+        let temps = curve.temperatures
+        guard !temps.isEmpty else { return [] }
+        let maxPoints = 60
+        if temps.count <= maxPoints {
+            return temps.enumerated().map { ($0.offset, $0.element) }
+        }
+        let step = max(1, temps.count / maxPoints)
+        var result: [(Int, Double)] = []
+        result.reserveCapacity(maxPoints + 2)
+        var idx = 0
+        while idx < temps.count {
+            result.append((idx, temps[idx]))
+            idx += step
+        }
+        if result.last?.0 != temps.count - 1 {
+            result.append((temps.count - 1, temps[temps.count - 1]))
+        }
+        return result
+    }
+
     var body: some View {
+        let points = previewPoints
+        let yUpper = max(220, (points.map(\.temp).max() ?? 0) + 10)
         Chart {
-            ForEach(0..<curve.temperatures.count, id: \.self) { second in
+            ForEach(points, id: \.second) { point in
                 AreaMark(
-                    x: .value("时间", second),
-                    y: .value("温度", curve.temperatures[second])
+                    x: .value("时间", point.second),
+                    y: .value("温度", point.temp)
                 )
                 .foregroundStyle(Theme.fg3.opacity(0.25))
                 .interpolationMethod(.linear)
             }
         }
         .chartXScale(domain: 0...max(1, curve.durationSeconds))
-        .chartYScale(domain: 0...max(220, (curve.temperatures.max() ?? 0) + 10))
+        .chartYScale(domain: 0...yUpper)
         .chartXAxis(.hidden)
         .chartYAxis(.hidden)
         .frame(height: 36)
