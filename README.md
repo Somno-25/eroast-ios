@@ -8,7 +8,7 @@
 
 <p>
   <img src="https://img.shields.io/badge/Platform-iOS%20%C2%B7%20iPadOS%2017%2B%20%7C%20macOS%2014%2B-171717?style=flat-square&labelColor=f2f2f2" alt="Platform iOS iPadOS 17+ macOS 14+" />
-  <img src="https://img.shields.io/badge/Version-0.9.3-8C5A2B?style=flat-square&labelColor=f2f2f2" alt="Version 0.9.3" />
+  <img src="https://img.shields.io/badge/Version-0.9.4-8C5A2B?style=flat-square&labelColor=f2f2f2" alt="Version 0.9.4" />
   <img src="https://img.shields.io/badge/Protocol-BLE%20%C2%B7%20Modbus%20RTU-171717?style=flat-square&labelColor=f2f2f2" alt="BLE Modbus RTU" />
 </p>
 
@@ -83,7 +83,7 @@ https://raw.githubusercontent.com/Somno-25/eroast-ios/source/source.json
 
 ### 方式三：macOS 原生版（Apple Silicon）
 
-在 [Releases](https://github.com/Somno-25/eroast-ios/releases) 下载 `ERoast-v<版本>-macOS-arm64.dmg`，双击挂载后将 `ERoast.app` 拖入右侧 `Applications` 即可完成安装（macOS 14.0+；同 Release 附带的 `-macOS-arm64.zip` 供应用内「设置 → 软件更新」一键静默更新使用；首次打开如遇未公证提示，在「系统设置 → 隐私与安全性」点「仍要打开」或在终端执行 `xattr -cr /Applications/ERoast.app`）。
+在 [Releases](https://github.com/Somno-25/eroast-ios/releases) 下载 `ERoast-v<版本>-macOS-arm64.dmg`，双击挂载后将 `ERoast.app` 拖入右侧 `Applications` 即可完成安装（macOS 14.0+；安装后支持在应用内「设置 → 软件更新」或菜单栏直接基于 `.dmg` 一键静默更新；首次打开如遇未公证提示，在「系统设置 → 隐私与安全性」点「仍要打开」或在终端执行 `xattr -cr /Applications/ERoast.app`）。
 
 > [!TIP]
 > 灵动岛与锁屏实时活动由内嵌的 `ERoastWidget.appex` 提供（不依赖 App Group 权限）。使用自签工具重签时，请勿勾选「移除扩展 / Remove Extensions」。

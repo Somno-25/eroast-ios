@@ -7,7 +7,6 @@ struct DeviceSheet: View {
     @EnvironmentObject var central: ERoastCentral
     @EnvironmentObject var settings: AppSettings
     @Binding var isPresented: Bool
-    var onOpenDiagnostics: (() -> Void)? = nil
 
     private var isReady: Bool {
         if case .ready = central.link { return true }
@@ -311,7 +310,7 @@ struct DeviceSheet: View {
         .buttonStyle(PressFeedback())
     }
 
-    // MARK: - 快捷偏好与诊断入口
+    // MARK: - 快捷偏好
 
     private var quickActionsSection: some View {
         VStack(spacing: 0) {
@@ -319,22 +318,6 @@ struct DeviceSheet: View {
                 Toggle("", isOn: $settings.autoReconnect)
                     .labelsHidden()
                     .tint(Theme.fg)
-            }
-            if let onOpenDiagnostics {
-                Hairline()
-                Button {
-                    isPresented = false
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                        onOpenDiagnostics()
-                    }
-                } label: {
-                    SettingRow(title: "连接诊断", subtitle: "连接健康度、事件日志与诊断报告") {
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(Theme.fg3)
-                    }
-                }
-                .buttonStyle(.plain)
             }
         }
         .padding(.horizontal, 12)

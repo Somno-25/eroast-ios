@@ -65,6 +65,7 @@ final class MacUpdater: ObservableObject {
         let tag: String
         let title: String
         let notes: String
+        let assetName: String
         let downloadURL: URL
         let htmlURL: URL
         let sizeBytes: Int
@@ -153,6 +154,7 @@ final class MacUpdater: ObservableObject {
                     tag: release.tagName,
                     title: release.name.isEmpty ? release.tagName : release.name,
                     notes: release.body,
+                    assetName: asset.name,
                     downloadURL: downloadURL,
                     htmlURL: htmlURL,
                     sizeBytes: asset.size
@@ -178,7 +180,7 @@ final class MacUpdater: ObservableObject {
         do {
             var request = URLRequest(url: info.downloadURL)
             request.timeoutInterval = 120
-            let (tmpZip, response) = try await URLSession.shared.download(for: request)
+            let (tmpFile, response) = try await URLSession.shared.download(for: request)
             if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
                 state = .failed("下载安装包失败（HTTP \(http.statusCode)）")
                 return
@@ -189,28 +191,56 @@ final class MacUpdater: ObservableObject {
                 .appendingPathComponent("ERoastUpdate-\(UUID().uuidString)", isDirectory: true)
             try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
 
-            let zipPath = workDir.appendingPathComponent("update.zip")
-            try? FileManager.default.removeItem(at: zipPath)
-            try FileManager.default.moveItem(at: tmpZip, to: zipPath)
+            let dmgPath = workDir.appendingPathComponent("update.dmg")
+            try? FileManager.default.removeItem(at: dmgPath)
+            try FileManager.default.moveItem(at: tmpFile, to: dmgPath)
 
-            let extractDir = workDir.appendingPathComponent("extracted", isDirectory: true)
-            try FileManager.default.createDirectory(at: extractDir, withIntermediateDirectories: true)
+            // 在后台线程静默挂载 DMG 并提取 ERoast.app，避免阻塞主线程进度圈
+            let newAppURL: URL = try await Task.detached(priority: .userInitiated) {
+                let mountDir = workDir.appendingPathComponent("mnt", isDirectory: true)
+                try FileManager.default.createDirectory(at: mountDir, withIntermediateDirectories: true)
 
-            let ditto = Process()
-            ditto.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
-            ditto.arguments = ["-x", "-k", zipPath.path, extractDir.path]
-            try ditto.run()
-            ditto.waitUntilExit()
-            guard ditto.terminationStatus == 0 else {
-                state = .failed("解压更新包失败")
-                return
-            }
+                let attach = Process()
+                attach.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
+                attach.arguments = [
+                    "attach", "-nobrowse", "-readonly", "-noverify", "-noautoopen",
+                    "-mountpoint", mountDir.path, dmgPath.path,
+                ]
+                attach.standardOutput = FileHandle.nullDevice
+                attach.standardError = FileHandle.nullDevice
+                try attach.run()
+                attach.waitUntilExit()
+                guard attach.terminationStatus == 0 else {
+                    throw NSError(domain: "MacUpdater", code: 1, userInfo: [NSLocalizedDescriptionKey: "挂载 DMG 镜像失败"])
+                }
+                defer {
+                    let detach = Process()
+                    detach.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
+                    detach.arguments = ["detach", mountDir.path, "-force", "-quiet"]
+                    detach.standardOutput = FileHandle.nullDevice
+                    detach.standardError = FileHandle.nullDevice
+                    try? detach.run()
+                    detach.waitUntilExit()
+                }
 
-            let items = try FileManager.default.contentsOfDirectory(at: extractDir, includingPropertiesForKeys: nil)
-            guard let newAppURL = items.first(where: { $0.pathExtension == "app" }) else {
-                state = .failed("更新包里未找到 ERoast.app")
-                return
-            }
+                let mountedItems = try FileManager.default.contentsOfDirectory(at: mountDir, includingPropertiesForKeys: nil)
+                guard let mountedApp = mountedItems.first(where: { $0.pathExtension == "app" }) else {
+                    throw NSError(domain: "MacUpdater", code: 2, userInfo: [NSLocalizedDescriptionKey: "DMG 镜像里未找到 ERoast.app"])
+                }
+
+                let stagedApp = workDir.appendingPathComponent(mountedApp.lastPathComponent, isDirectory: true)
+                let copy = Process()
+                copy.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+                copy.arguments = [mountedApp.path, stagedApp.path]
+                copy.standardOutput = FileHandle.nullDevice
+                copy.standardError = FileHandle.nullDevice
+                try copy.run()
+                copy.waitUntilExit()
+                guard copy.terminationStatus == 0 else {
+                    throw NSError(domain: "MacUpdater", code: 3, userInfo: [NSLocalizedDescriptionKey: "提取新版 ERoast.app 失败"])
+                }
+                return stagedApp
+            }.value
 
             let targetAppURL = Bundle.main.bundleURL
             let parentWritable = FileManager.default.isWritableFile(atPath: targetAppURL.deletingLastPathComponent().path)
@@ -220,15 +250,19 @@ final class MacUpdater: ObservableObject {
                 return
             }
 
-            // 脱离当前进程等待退出后原子替换并重新拉起
+            // 退出前先持久化草稿并干净断开蓝牙连接
+            ERoastCentral.shared.persistDraft()
+            ERoastCentral.shared.disconnect()
+
+            // 脱离当前进程（独立会话+重定向标准流）等待旧进程退出后原子替换并拉起新版
             let pid = ProcessInfo.processInfo.processIdentifier
             let script = """
             #!/bin/sh
-            while kill -0 \(pid) 2>/dev/null; do sleep 0.2; done
+            while kill -0 \(pid) 2>/dev/null; do sleep 0.15; done
             rm -rf \(shellQuote(targetAppURL.path))
             mv \(shellQuote(newAppURL.path)) \(shellQuote(targetAppURL.path))
             /usr/bin/xattr -cr \(shellQuote(targetAppURL.path)) 2>/dev/null || true
-            /usr/bin/open \(shellQuote(targetAppURL.path))
+            /usr/bin/open -n \(shellQuote(targetAppURL.path))
             rm -rf \(shellQuote(workDir.path))
             """
             let scriptURL = workDir.appendingPathComponent("apply_update.sh")
@@ -236,10 +270,18 @@ final class MacUpdater: ObservableObject {
 
             let launcher = Process()
             launcher.executableURL = URL(fileURLWithPath: "/bin/sh")
-            launcher.arguments = [scriptURL.path]
+            launcher.arguments = ["-c", "nohup /bin/sh \(shellQuote(scriptURL.path)) >/dev/null 2>&1 &"]
+            launcher.standardInput = FileHandle.nullDevice
+            launcher.standardOutput = FileHandle.nullDevice
+            launcher.standardError = FileHandle.nullDevice
             try launcher.run()
+            launcher.waitUntilExit()
 
-            NSApplication.shared.terminate(nil)
+            // SwiftUI 模态 Sheet 打开时会拦截 NSApplication.terminate(nil)，
+            // 先让脚本脱离并给蓝牙断连 120ms，再主动 exit(0) 立即触发无缝替换与重启。
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                exit(0)
+            }
         } catch {
             state = .failed("更新失败：\(error.localizedDescription)")
         }
@@ -278,7 +320,7 @@ final class MacUpdater: ObservableObject {
         var macAsset: Asset? {
             assets.first {
                 let lower = $0.name.lowercased()
-                return lower.contains("macos") && lower.hasSuffix(".zip")
+                return lower.contains("macos") && lower.hasSuffix(".dmg")
             }
         }
     }

@@ -75,7 +75,7 @@ struct SettingsSheet: View {
                             isPresented = false
                             openDiagnostics()
                         } label: {
-                            SettingRow(title: "连接诊断", subtitle: "连接健康度、事件日志与诊断报告") {
+                            SettingRow(title: "应用日志", subtitle: "事件记录、蓝牙通讯与日志导出") {
                                 Image(systemName: "chevron.right")
                                     .font(.system(size: 12, weight: .medium))
                                     .foregroundStyle(Theme.fg3)

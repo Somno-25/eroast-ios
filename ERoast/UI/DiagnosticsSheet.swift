@@ -17,7 +17,7 @@ struct DiagnosticsSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            SheetHeader(title: "连接诊断") { isPresented = false }
+            SheetHeader(title: "应用日志") { isPresented = false }
             DiagnosticsBody(
                 diagnostics: central.diagnostics,
                 linkText: linkStatusText,
@@ -83,7 +83,7 @@ private struct DiagnosticsBody: View {
 
                 // 一键打包复制完整诊断报告，排查时无需人工翻看原始帧
                 HStack(spacing: 10) {
-                    CapsuleButton(copied ? "已复制完整诊断报告" : "复制诊断报告", style: .primary) {
+                    CapsuleButton(copied ? "已复制应用日志" : "复制完整日志", style: .primary) {
                         Platform.copyToPasteboard(fullReport())
                         copied = true
                         Task { @MainActor in
@@ -257,7 +257,7 @@ private struct DiagnosticsBody: View {
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "--"
         let platformName = Platform.isMac ? "macOS" : "iOS/iPadOS"
         var lines: [String] = [
-            "=== ERoast 诊断报告 ===",
+            "=== ERoast 应用日志 ===",
             "版本：v\(version)（\(platformName) \(ProcessInfo.processInfo.operatingSystemVersionString)）",
             "状态：\(linkText) · 通道：\(diagnostics.channelSummary.isEmpty ? "无" : diagnostics.channelSummary)",
             "统计：发送 \(diagnostics.stats.sent) · 接收 \(diagnostics.stats.received) · 超时 \(diagnostics.stats.timeouts) · 异常 \(diagnostics.stats.badFrames)",
