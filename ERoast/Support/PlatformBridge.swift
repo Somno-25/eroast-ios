@@ -176,8 +176,13 @@ extension View {
                 .presentationBackground(Theme.panel)
         }
         #else
-        frame(minWidth: 460, idealWidth: 520, minHeight: 520, idealHeight: 600)
-            .background(Theme.panel)
+        if mediumDetent {
+            frame(minWidth: 430, idealWidth: 460, minHeight: 420, idealHeight: 500)
+                .background(Theme.panel)
+        } else {
+            frame(minWidth: 460, idealWidth: 520, minHeight: 500, idealHeight: 580)
+                .background(Theme.panel)
+        }
         #endif
     }
 }

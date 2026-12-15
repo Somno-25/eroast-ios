@@ -77,8 +77,10 @@ struct RootView: View {
         .tint(Theme.fg)
         // 设备、设置和目标曲线统一使用跨平台适配面板
         .sheet(isPresented: $showDevices) {
-            DeviceSheet(isPresented: $showDevices)
-                .erSheetChrome(mediumDetent: true)
+            DeviceSheet(isPresented: $showDevices) {
+                showDiagnostics = true
+            }
+            .erSheetChrome(mediumDetent: true)
         }
         .sheet(isPresented: $showSettings) {
             SettingsSheet(isPresented: $showSettings) {
