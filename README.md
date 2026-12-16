@@ -8,7 +8,7 @@
 
 <p>
   <img src="https://img.shields.io/badge/Platform-iOS%20%C2%B7%20iPadOS%2017%2B%20%7C%20macOS%2014%2B-171717?style=flat-square&labelColor=f2f2f2" alt="Platform iOS iPadOS 17+ macOS 14+" />
-  <img src="https://img.shields.io/badge/Version-0.9.8-8C5A2B?style=flat-square&labelColor=f2f2f2" alt="Version 0.9.8" />
+  <img src="https://img.shields.io/badge/Version-0.9.9-8C5A2B?style=flat-square&labelColor=f2f2f2" alt="Version 0.9.9" />
   <img src="https://img.shields.io/badge/Protocol-BLE%20%C2%B7%20Modbus%20RTU-171717?style=flat-square&labelColor=f2f2f2" alt="BLE Modbus RTU" />
 </p>
 
@@ -48,7 +48,7 @@
 | 模块 | 能力说明 |
 | :--- | :--- |
 | **蓝牙连接** | 自动发现烘豆机串口服务；按键低延迟下发并即时回显；后台保活；4 秒无回包延迟黄标提示，20 秒超时断连自动重连并保留最后读数红警安抚，5 分钟内重连自动续接同一锅。 |
-| **烘豆机直控** | 启动、投豆（支持预设初始风力）、排豆（保留曲线）、停止（烘焙中二次确认防误触）；火力 / 风力按步进或回车/完成提交输入（加热中遵循 `R28` 最低风力保护下限）；设备面板直接读写 PID 与保护参数。 |
+| **烘豆机直控** | 启动、投豆（支持预设初始风力）、排豆（保留曲线）、停止（烘焙中二次确认防误触）；火力 / 风力按步进或回车/完成提交输入（加热中遵循 `R28` 最低风力保护下限）；设备面板直接读写 PID 与保护参数，并支持在线继电自整定 PID 自动校准。 |
 | **实时图表** | 豆温、目标曲线、主副图联动拖动查点（含 RoR 与 ΔT）、事件旗标自动避让；顶栏直显目标温、温差 ΔT 与一爆后大号 DTR；下方独立坐标系小图显示 15s RoR 与火/风力。 |
 | **灵动岛与实时活动** | 烘豆时自动在灵动岛与锁屏展示实时豆温、计时、实测/目标微曲线与三段阶段进度；一爆后紧凑态自动切换为发展率（DTR），锁屏支持安全阶段打点，蓝牙断连即时红点提醒（可在设置中关闭）。 |
 | **曲线跟随与自动化** | 跟随目标曲线逐秒下发目标温度（支持随时取消切回纯手动）；按目标 RoR 接管并实时展示接管目标温；自动风力切换与自动排豆（主屏常驻可点关状态徽章，写失败自动重试）。 |
