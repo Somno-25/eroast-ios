@@ -12,12 +12,21 @@
       "localizedDescription": "通过低功耗蓝牙读取 E-Meter 烘豆机的温度、计时、火力和风力，实时画成曲线，自动记录每一锅并可标记脱水、一爆、二爆与出豆，导出 Artisan .alog；支持导入 Artisan 曲线跟随、目标 RoR 接管与直控火风。",
       "iconURL": "https://raw.githubusercontent.com/Somno-25/eroast-ios/source/icon.png",
       "tintColor": "8C5A2B",
-      "version": "0.9.9",
-      "versionDate": "2026-12-16T02:55:00Z",
-      "versionDescription": "更新：新增「在线自动校准 PID」向导（设备 → 机器参数 → 继电振荡识别 Ku/Tu + 固件标度自校准 + 45 秒闭环验证 + 自动停火与一键还原原参数，内置 215℃ 过温/升温异常/断连急停保护）；根治复盘页「叠加对照」列表受蓝牙 1Hz 刷新闪回顶部问题（解耦高频订阅并升级为独立双标签搜索选择面板）；消除 macOS 按钮双重胶囊与多余下拉箭头。",
-      "downloadURL": "https://github.com/Somno-25/eroast-ios/releases/download/v0.9.9/ERoast-v0.9.9-unsigned.ipa",
-      "size": 1884317,
+      "version": "0.9.10",
+      "versionDate": "2026-12-16T03:37:10Z",
+      "versionDescription": "更新：「设置 → 应用日志」新增 4 步低温固件 PID 公式自动探测工具（约 50 秒，结束后自动停火并还原原参数，一键复制探测报告用于精确标定固件公式）；升级在线 PID 校准为风火全自动接管与自适应 PI 预热，解决空锅高风卡在 134℃ 的问题并持久化风力热敏档案。",
+      "downloadURL": "https://github.com/Somno-25/eroast-ios/releases/download/v0.9.10/ERoast-v0.9.10-unsigned.ipa",
+      "size": 1927758,
       "versions": [
+        {
+          "version": "0.9.10",
+          "buildVersion": "106",
+          "date": "2026-12-16T03:37:10Z",
+          "minOSVersion": "17.0",
+          "localizedDescription": "更新：「设置 → 应用日志」新增 4 步低温固件 PID 公式自动探测工具（约 50 秒，结束后自动停火并还原原参数，一键复制探测报告用于精确标定固件公式）；升级在线 PID 校准为风火全自动接管与自适应 PI 预热，解决空锅高风卡在 134℃ 的问题并持久化风力热敏档案。",
+          "downloadURL": "https://github.com/Somno-25/eroast-ios/releases/download/v0.9.10/ERoast-v0.9.10-unsigned.ipa",
+          "size": 1927758
+        },
         {
           "version": "0.9.9",
           "buildVersion": "105",
@@ -62,15 +71,6 @@
           "localizedDescription": "更新：将机器参数（PID P/I/D/周期、风力延迟、R28 最低风力保护与 R29 热端功率上限）从设置页整体迁入「设备」页，所有硬件状态与寄存器调节集中在一处",
           "downloadURL": "https://github.com/Somno-25/eroast-ios/releases/download/v0.9.5/ERoast-v0.9.5-unsigned.ipa",
           "size": 1471763
-        },
-        {
-          "version": "0.9.4",
-          "buildVersion": "100",
-          "date": "2026-12-15T16:11:49Z",
-          "minOSVersion": "17.0",
-          "localizedDescription": "更新：1) macOS 应用内更新改为直接后台挂载 .dmg 提取替换，彻底去掉冗余 .zip，并修复设置 Sheet 拦截自动退出的卡死问题；2) 设备页移除日志入口，设置内独立诊断页更名为「应用日志」",
-          "downloadURL": "https://github.com/Somno-25/eroast-ios/releases/download/v0.9.4/ERoast-v0.9.4-unsigned.ipa",
-          "size": 1462994
         }
       ]
     }
