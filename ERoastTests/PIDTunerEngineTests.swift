@@ -27,7 +27,7 @@ final class PIDTunerEngineTests: XCTestCase {
         let startCmds = engine.start(config: config, originalParams: orig, hardwareMinWindPercent: 55)
         // 风力必须被钳制到 max(50%, R28=55%) = 55% (550)
         XCTAssertEqual(engine.effectiveWindPercent, 55, accuracy: 0.01)
-        XCTAssertEqual(startCmds, [.startHeating(windRaw: 550, fireRaw: 700)])
+        XCTAssertEqual(startCmds, [.startHeating(windRaw: 550, fireRaw: 800)])
 
         // 模拟一台真实热风炉：环境 25℃，增益 K=3.2℃/%，时间常数 tau=50s，滞后 L=4s
         var temp = 148.0
@@ -128,8 +128,8 @@ final class PIDTunerEngineTests: XCTestCase {
 
         var lastCmds: [PIDTunerEngine.Command] = []
         for sec in 1...45 {
-            // 持续 70% 火力但豆温几乎不动（+0.02℃/s < 2℃）
-            lastCmds = engine.tick(beanTemp: 100.0 + Double(sec) * 0.02, currentFirePower: 70)
+            // 持续 90% 高火且远低于目标 160℃，豆温几乎不动（+0.02℃/s < 1.5℃）
+            lastCmds = engine.tick(beanTemp: 100.0 + Double(sec) * 0.02, currentFirePower: 90)
         }
         XCTAssertEqual(lastCmds, [.stopHeating])
         if case .aborted(let reason, let emergency) = engine.phase {
@@ -138,6 +138,77 @@ final class PIDTunerEngineTests: XCTestCase {
         } else {
             XCTFail("Expected stuck heater abort")
         }
+    }
+
+    /// 复现实机空锅高风场景（60%风力下 58%火力仅稳在 134℃，需 ~71% 火力才能达到 160℃）：
+    /// 检验自适应 PI 预热不会卡在 134℃，能够平滑爬上 160℃ 并完成全部 4 阶段校准。
+    func testEmptyDrumHighWindConvergesTo160CWithoutStallingAt134C() {
+        var engine = PIDTunerEngine()
+        let orig = makeDefaultParams()
+        var config = PIDTunerEngine.Config()
+        config.setpointTemp = 160
+        config.windPercent = 60
+        _ = engine.start(config: config, originalParams: orig, hardwareMinWindPercent: 45)
+
+        // 真实空锅 60% 风力参数：环境 20℃，K = 1.97 ℃/%（58% 火力平衡 134.3℃，71% 火力平衡 160℃），tau = 22s，滞后 3s
+        var temp = 20.0
+        var fireQueue = Array(repeating: 80.0, count: 3)
+        var commandedFire = 80.0
+        var pidEnabled = false
+        var pidTarget = 160.0
+        var activeParams = orig
+        var integral = 0.0
+        var prevError = 0.0
+        var completed = false
+
+        for _ in 1...400 {
+            let delayedFire = fireQueue.removeFirst()
+            let eqTemp = 20.0 + 1.97 * delayedFire
+            temp += (eqTemp - temp) / 22.0
+
+            if pidEnabled {
+                let err = pidTarget - temp
+                integral = max(-30, min(35, integral + err * 0.06 * Double(activeParams.paramI)))
+                let deriv = (err - prevError) * Double(activeParams.paramD) * 0.2
+                prevError = err
+                commandedFire = min(100.0, max(0.0, 71.0 + Double(activeParams.paramP) * 0.6 * err + integral + deriv))
+            }
+            fireQueue.append(commandedFire)
+
+            let cmds = engine.tick(beanTemp: temp, currentFirePower: commandedFire)
+            for cmd in cmds {
+                switch cmd {
+                case .setFirePower(let raw):
+                    pidEnabled = false
+                    commandedFire = Double(raw) / 10.0
+                case .enablePID(let targetRaw):
+                    pidEnabled = true
+                    pidTarget = Double(targetRaw) / 10.0
+                    integral = 0
+                    prevError = pidTarget - temp
+                case .writePIDParams(let next):
+                    activeParams = next
+                case .setTargetTemp(let raw):
+                    pidTarget = Double(raw) / 10.0
+                    integral = 0
+                    prevError = pidTarget - temp
+                case .stopHeating:
+                    pidEnabled = false
+                    commandedFire = 0
+                default:
+                    break
+                }
+            }
+            if case .completed = engine.phase {
+                completed = true
+                break
+            }
+            if case .aborted(let reason, _) = engine.phase {
+                XCTFail("Empty drum high-wind simulation should not abort: \(reason)")
+                break
+            }
+        }
+        XCTAssertTrue(completed, "Empty drum at 60% wind must reach 160℃ and complete all 4 tuning stages")
     }
 
     func testSynthesizeParamsOrdersConservativeBelowBalancedBelowResponsive() {

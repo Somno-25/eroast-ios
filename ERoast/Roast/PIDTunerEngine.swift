@@ -151,7 +151,9 @@ struct PIDTunerEngine {
     static let probeDurationSeconds: Int = 20
     static let verifyDurationSeconds: Int = 45
     static let stuckHeatDurationSeconds: Int = 45
-    static let stuckHeatMinTempRise: Double = 2.0
+    static let stuckHeatMinTempRise: Double = 1.5
+    static let maxPreheatFirePercent: Double = 92.0
+    static let maxRelayFirePercent: Double = 95.0
 
     // MARK: - 内部状态
 
@@ -165,10 +167,12 @@ struct PIDTunerEngine {
 
     private var lastCommandedFireRaw: Int?
     private var stableWindowSeconds = 0
+    /// 阶段 1 自适应积分基线火力（%）：自动收敛到当前风力/豆量在目标温度下的真实热平衡火力
+    private var preheatIntegralFire: Double = 55.0
 
     // 继电振荡追踪
     private var relayHigh = true
-    private var relayBaseFire: Double = 45.0
+    private var relayBaseFire: Double = 55.0
     private var relayStartElapsed = 0
 
     // 标度探测追踪
@@ -208,13 +212,14 @@ struct PIDTunerEngine {
         self.samples = []
         self.elapsedSeconds = 0
         self.stableWindowSeconds = 0
+        self.preheatIntegralFire = 55.0
         self.verifyTemps = []
         self.verifyFires = []
         self.highFireStreakSeconds = 0
         self.highFireStartTemp = nil
         self.phase = .stabilizing
 
-        let initFireRaw = 700 // 70.0% 安全起步预热火力
+        let initFireRaw = 800 // 80.0% 起步预热火力
         self.lastCommandedFireRaw = initFireRaw
         let windRaw = Int((effectiveWindPercent * 10).rounded())
         return [.startHeating(windRaw: windRaw, fireRaw: initFireRaw)]
@@ -264,8 +269,9 @@ struct PIDTunerEngine {
             return abort(reason: "校准耗时超过 8 分钟上限，已自动停火保护", emergency: true)
         }
 
-        // 3. 持续高火无温升保护（防探头脱落或加热管异常）
-        if fireNow >= 65.0 {
+        // 3. 满火爬温异常保护：仅当处于预热/探测阶段、火力 ≥88% 且距离目标仍低 >8℃，连续 45 秒温升 <1.5℃ 才判定加热能力不足或探头异常
+        let belowTargetByMoreThan8 = activeTarget.map { ($0 - beanTemp) > 8.0 } ?? false
+        if fireNow >= 88.0 && belowTargetByMoreThan8 {
             if highFireStartTemp == nil {
                 highFireStartTemp = beanTemp
                 highFireStreakSeconds = 1
@@ -275,7 +281,7 @@ struct PIDTunerEngine {
                    let baseTemp = highFireStartTemp,
                    beanTemp - baseTemp < Self.stuckHeatMinTempRise {
                     return abort(
-                        reason: "持续高火 45 秒温升不足 2 ℃，请检查加热模块或温度探头，已自动停火",
+                        reason: String(format: "持续高火 45 秒温升不足（当前 %.1f ℃），请适当降低校准温度或风力后重试，已自动停火", beanTemp),
                         emergency: true
                     )
                 }
@@ -299,32 +305,29 @@ struct PIDTunerEngine {
         }
     }
 
-    // MARK: - 阶段 1：预热稳温
+    // MARK: - 阶段 1：自适应 PI 预热稳温（自动找到当前风力/豆量下的真实热平衡火力）
 
     private mutating func handleStabilizing(beanTemp: Double) -> [Command] {
         let error = config.setpointTemp - beanTemp
-        let desiredFirePercent: Double
-        if error > 30 {
-            desiredFirePercent = 75
-        } else if error > 12 {
-            desiredFirePercent = 58
-        } else if error > 3 {
-            desiredFirePercent = 46
-        } else if error > -2 {
-            desiredFirePercent = 38
-        } else {
-            desiredFirePercent = 22
+        // 仅在距离目标不太远（|error| <= 40℃）时累积积分，避免冷机阶段积分饱和过冲，同时彻底消除高风/空锅稳态差
+        if abs(error) <= 40.0 {
+            preheatIntegralFire = min(Self.maxPreheatFirePercent, max(20.0, preheatIntegralFire + error * 0.08))
         }
+        let desiredFirePercent = min(Self.maxPreheatFirePercent, max(15.0, preheatIntegralFire + error * 1.1))
 
-        if abs(error) <= 4.0 {
+        if abs(error) <= 3.5 {
             stableWindowSeconds += 1
         } else {
             stableWindowSeconds = 0
         }
 
         if stableWindowSeconds >= 8 {
-            // 进入继电振荡识别阶段
-            relayBaseFire = min(65, max(30, desiredFirePercent + 5))
+            // 继承实测热平衡火力作为继电中心，确保高/低两档围绕目标温度对称振荡
+            let effectiveAmp = min(config.relayAmplitude, max(12.0, min(Self.maxRelayFirePercent - preheatIntegralFire, preheatIntegralFire - 15.0)))
+            relayBaseFire = min(Self.maxRelayFirePercent - 12.0, max(25.0, preheatIntegralFire))
+            if effectiveAmp < config.relayAmplitude {
+                config.relayAmplitude = max(12.0, effectiveAmp)
+            }
             relayHigh = beanTemp <= config.setpointTemp
             relayStartElapsed = elapsedSeconds
             phase = .relayOscillation(completedCycles: 0, targetCycles: Self.requiredRelayCycles)
@@ -333,19 +336,20 @@ struct PIDTunerEngine {
             return [.setFirePower(raw: fireRaw)]
         }
 
+        // 火力变化超过 1% 再写寄存器，避免每秒发微小抖动指令占用 BLE 空口
         let nextRaw = Int((desiredFirePercent * 10).rounded())
-        if nextRaw != lastCommandedFireRaw {
-            lastCommandedFireRaw = nextRaw
-            return [.setFirePower(raw: nextRaw)]
+        if let prev = lastCommandedFireRaw, abs(nextRaw - prev) < 10 {
+            return []
         }
-        return []
+        lastCommandedFireRaw = nextRaw
+        return [.setFirePower(raw: nextRaw)]
     }
 
     // MARK: - 阶段 2：Åström–Hägglund 继电振荡
 
     private func relayFireRaw(high: Bool) -> Int {
         let percent = high
-            ? min(85.0, relayBaseFire + config.relayAmplitude)
+            ? min(Self.maxRelayFirePercent, relayBaseFire + config.relayAmplitude)
             : max(15.0, relayBaseFire - config.relayAmplitude)
         return Int((percent * 10).rounded())
     }
