@@ -1,18 +1,35 @@
 import Foundation
 
-/// E-Meter230 在线 PID 自整定纯逻辑引擎（无蓝牙 / 无 UI 依赖，可完整仿真单测）：
-/// 1. 预热稳温（stabilizing）：固定安全风力，比例控火平稳逼近校准温区（默认 160 ℃）；
-/// 2. 继电振荡（relayOscillation）：Åström–Hägglund 继电反馈（±20% 火力，±1.0℃ 滞回），
-///    连续采集 3 个完整波峰/波谷，识别实机当前风力/豆量下的临界增益 Ku 与临界周期 Tu；
-/// 3. 固件标度探测（probingScale）：用机器原 P/I/D 开启闭环并对目标温施加 +10℃ 阶跃，
-///    实测首 8 秒火力跳变量反推固件 R21 整数的真实物理增益标度，解决固件公式未公开问题；
-/// 4. 闭环验证（verifying）：写入新计算的 R20–R23 并再跑 45 秒阶跃跟随，量化超调、稳态误差与火力抖动；
-/// 5. 完成并自动停火（completed）：输出校准前后对比报告，支持保留新参数或一键还原原参数。
+/// 实机测得的风力-火力-温度耦合档案（持久化保存，供后续智能自动风力与风火前馈补偿直接复用）。
+struct WindThermalProfile: Codable, Equatable {
+    /// 校准时间戳
+    var calibratedAt: Date
+    /// 基准测试豆温（℃）
+    var referenceTemp: Double
+    /// 基准工作风力（%）与对应的稳态平衡火力（%）
+    var baseWindPercent: Double
+    var equilibriumFirePercent: Double
+    /// 每提高 10% 风力引起的稳态/短时温降（℃ / 10% wind，正值表示降温）
+    var tempDropPer10PctWind: Double
+    /// 每提高 10% 风力需要补偿的等效火力（%fire / 10% wind）
+    var fireCompensationPer10PctWind: Double
+    /// 识别出的临界增益 Ku（%/℃）与临界周期 Tu（秒）
+    var ultimateGain: Double
+    var ultimatePeriod: Double
+    /// 探测到的固件每单位 P 对应的物理增益（%/℃ per P-unit）
+    var estimatedFirmwareScale: Double
+}
+
+/// E-Meter230 在线 PID 自整定纯逻辑引擎（风力 + 火力全自动接管，无蓝牙 / 无 UI 依赖）：
+/// 1. 风火协同预热（stabilizing）：先在安全最低风力下高火快升，逼近校准温区后切到工作风力并自适应 PI 找到真实热平衡点；
+/// 2. 风力热敏扫频（probingWind）：锁定平衡火力，主动施加 +15% 风力阶跃 24 秒，测出风力降温灵敏度与等效补火比，为自动风力铺路；
+/// 3. 继电振荡识别（relayOscillation）：在工作风力与实测平衡火力中心跑 3 轮对称继电振荡，识别 Ku / Tu；
+/// 4. 固件标度探测（probingScale）：用原 P/I/D 开启闭环施加 +10℃ 阶跃，反推固件 R21 真实增益标度；
+/// 5. 闭环 + 抗风扰验证（verifying）：写入新 R20–R23 跑 45 秒闭环验证，第 22 秒注入 +10% 风力阶跃检验抗扰能力，完成后自动停火。
 ///
 /// 安全守卫：
-/// - 硬温度上限 215 ℃：单帧触顶立即触发急停（停火 + 关 PID + 还原原参数）；
-/// - 传感器/加热异常守卫：持续高火（≥65%）45 秒温升 < 2 ℃ 立即中止；
-/// - 最长运行 480 秒硬超时；风力强制不低于 max(50%, R28)。
+/// - 硬温度上限 215 ℃ 立即急停；风力全程不低于 max(50%, R28)；
+/// - 满火（≥88%）且低目标 >8℃ 连续 45 秒温升 <1.5℃ 异常急停；最长运行 540 秒硬超时。
 struct PIDTunerEngine {
 
     enum Style: String, CaseIterable, Identifiable, Equatable {
@@ -33,12 +50,11 @@ struct PIDTunerEngine {
         var subtitle: String {
             switch self {
             case .conservative: return "超调极小，适合浅烘与精细控温"
-            case .balanced: return "兼顾响应速度与稳定性"
+            case .balanced: return "兼顾响应速度、稳定性与抗风扰"
             case .responsive: return "跟线更紧，允许轻微超调"
             }
         }
 
-        /// Tyreus-Luyben / 阻尼 Ziegler-Nichols 增益系数
         var kpFactor: Double {
             switch self {
             case .conservative: return 0.33
@@ -67,19 +83,18 @@ struct PIDTunerEngine {
     struct Config: Equatable {
         /// 校准中心豆温（℃），默认 160 ℃（美拉德核心工作温区）
         var setpointTemp: Double = 160.0
-        /// 校准期间锁定的风力（%），实际下发时会与 max(50%, R28) 取大值
-        var windPercent: Double = 60.0
         /// 调参风格
         var style: Style = .balanced
         /// 继电滞回半宽（℃）
         var hysteresis: Double = 1.0
         /// 继电火力半幅（%）
-        var relayAmplitude: Double = 20.0
+        var relayAmplitude: Double = 18.0
     }
 
     enum Phase: Equatable {
         case idle
         case stabilizing
+        case probingWind(elapsed: Int, total: Int)
         case relayOscillation(completedCycles: Int, targetCycles: Int)
         case probingScale
         case verifying(elapsed: Int, total: Int)
@@ -88,7 +103,7 @@ struct PIDTunerEngine {
 
         var isRunning: Bool {
             switch self {
-            case .stabilizing, .relayOscillation, .probingScale, .verifying:
+            case .stabilizing, .probingWind, .relayOscillation, .probingScale, .verifying:
                 return true
             case .idle, .completed, .aborted:
                 return false
@@ -98,10 +113,11 @@ struct PIDTunerEngine {
         var title: String {
             switch self {
             case .idle: return "准备校准"
-            case .stabilizing: return "1/4 · 预热至校准温区"
-            case .relayOscillation(let done, let total): return "2/4 · 继电热工识别（\(done)/\(total) 轮）"
-            case .probingScale: return "3/4 · 探测固件 PID 标度"
-            case .verifying(let elapsed, let total): return "4/4 · 闭环验证（\(elapsed)/\(total)s）"
+            case .stabilizing: return "1/5 · 风火协同预热稳温"
+            case .probingWind(let elapsed, let total): return "2/5 · 风力热敏扫频（\(elapsed)/\(total)s）"
+            case .relayOscillation(let done, let total): return "3/5 · 继电热工识别（\(done)/\(total) 轮）"
+            case .probingScale: return "4/5 · 探测固件 PID 标度"
+            case .verifying(let elapsed, let total): return "5/5 · 闭环与抗风扰验证（\(elapsed)/\(total)s）"
             case .completed: return "校准完成"
             case .aborted(_, let emergency): return emergency ? "安全急停" : "已中止校准"
             }
@@ -113,28 +129,26 @@ struct PIDTunerEngine {
         let beanTemp: Double
         let targetTemp: Double?
         let firePower: Double
+        let windPower: Double
         var id: Int { elapsed }
     }
 
     struct Result: Equatable {
         let originalParams: MachineParams
         let recommendedParams: MachineParams
-        /// 识别出的临界增益 Ku（%/℃）与临界周期 Tu（秒）
-        let ultimateGain: Double
-        let ultimatePeriod: Double
-        /// 探测到的固件每单位 P 对应物理增益（%/℃ per P-unit）
-        let estimatedFirmwareScale: Double
-        /// 45 秒验证阶段实测指标
+        let thermalProfile: WindThermalProfile
+        /// 45 秒闭环验证指标（含第 22 秒 +10% 风力阶跃抗扰最大回落）
         let verificationOvershoot: Double
         let verificationSteadyMAE: Double
+        let verificationWindDip: Double
         let verificationFireJitter: Double
-        /// 给用户看的一句话结论
         let summary: String
     }
 
     enum Command: Equatable {
         case startHeating(windRaw: Int, fireRaw: Int)
         case setFirePower(raw: Int)
+        case setWindPower(raw: Int)
         case enablePID(targetRaw: Int)
         case writePIDParams(MachineParams)
         case setTargetTemp(raw: Int)
@@ -142,14 +156,19 @@ struct PIDTunerEngine {
         case restoreOriginalParams(MachineParams)
     }
 
-    // MARK: - 安全常数
+    // MARK: - 安全与阶段常数
 
     static let maxSafeTemp: Double = 215.0
-    static let maxTotalDurationSeconds: Int = 480
+    static let maxTotalDurationSeconds: Int = 540
     static let minimumSafeWindPercent: Double = 50.0
+    static let maxTuningWindPercent: Double = 90.0
+    static let windProbeStepPercent: Double = 15.0
+    static let windProbeDurationSeconds: Int = 24
     static let requiredRelayCycles: Int = 3
     static let probeDurationSeconds: Int = 20
     static let verifyDurationSeconds: Int = 45
+    static let verifyWindStepAtSecond: Int = 22
+    static let verifyWindStepPercent: Double = 10.0
     static let stuckHeatDurationSeconds: Int = 45
     static let stuckHeatMinTempRise: Double = 1.5
     static let maxPreheatFirePercent: Double = 92.0
@@ -163,48 +182,67 @@ struct PIDTunerEngine {
     private(set) var phase: Phase = .idle
     private(set) var samples: [Sample] = []
     private(set) var elapsedSeconds: Int = 0
-    private(set) var effectiveWindPercent: Double = 60.0
+    /// 安全下限风力（max(50%, R28)）与当前实控工作风力（%）
+    private(set) var minSafeWindPercent: Double = 50.0
+    private(set) var activeWindPercent: Double = 55.0
 
+    private var baseWorkingWindPercent: Double = 60.0
     private var lastCommandedFireRaw: Int?
+    private var lastCommandedWindRaw: Int?
     private var stableWindowSeconds = 0
-    /// 阶段 1 自适应积分基线火力（%）：自动收敛到当前风力/豆量在目标温度下的真实热平衡火力
-    private var preheatIntegralFire: Double = 55.0
+    private var preheatIntegralFire: Double = 58.0
+    private var switchedToWorkingWind = false
 
-    // 继电振荡追踪
+    // 阶段 2：风力热敏扫频
+    private var windProbeStartElapsed = 0
+    private var windProbeBaseTemp: Double = 160.0
+    private var windProbeMinTemp: Double = 160.0
+    private var windProbeStepApplied: Double = 15.0
+    private var equilibriumFirePercent: Double = 60.0
+    private var tempDropPer10PctWind: Double = 5.0
+    private var fireCompPer10PctWind: Double = 4.0
+
+    // 阶段 3：继电振荡
     private var relayHigh = true
-    private var relayBaseFire: Double = 55.0
+    private var relayBaseFire: Double = 60.0
     private var relayStartElapsed = 0
 
-    // 标度探测追踪
+    // 阶段 4：标度探测
     private var ultimateGainKu: Double = 4.0
     private var ultimatePeriodTu: Double = 28.0
     private var probeStartElapsed = 0
-    private var probeBaseFire: Double = 45.0
+    private var probeBaseFire: Double = 60.0
     private var probeTargetTemp: Double = 170.0
-    private var probePeakFire: Double = 45.0
+    private var probePeakFire: Double = 60.0
     private var estimatedScaleP: Double = 0.65
 
-    // 验证阶段追踪
+    // 阶段 5：闭环与抗风扰验证
     private var verifyStartElapsed = 0
     private var verifyTargetTemp: Double = 170.0
+    private var verifyWindDisturbanceApplied = false
     private var verifyTemps: [Double] = []
+    private var verifyPostWindTemps: [Double] = []
     private var verifyFires: [Double] = []
 
     // 加热异常检测
     private var highFireStreakSeconds = 0
     private var highFireStartTemp: Double?
 
-    /// 启动新一轮在线校准，返回初始下发指令序列。
+    /// 启动新一轮全自动风火接管 PID 校准。
     mutating func start(
         config: Config,
         originalParams: MachineParams,
         hardwareMinWindPercent: Double?
     ) -> [Command] {
         var sanitized = config
-        sanitized.setpointTemp = min(185.0, max(130.0, config.setpointTemp))
-        let floorWind = max(Self.minimumSafeWindPercent, hardwareMinWindPercent ?? 0)
-        effectiveWindPercent = min(100.0, max(floorWind, config.windPercent))
-        sanitized.windPercent = effectiveWindPercent
+        sanitized.setpointTemp = min(185.0, max(125.0, config.setpointTemp))
+
+        let floorWind = min(80.0, max(Self.minimumSafeWindPercent, hardwareMinWindPercent ?? 0))
+        minSafeWindPercent = floorWind
+        // 预热段使用安全最低风力快速爬温；进入稳温后切到工作风力（floor + 10%，上限 70% 留足扫频与抗扰空间）
+        baseWorkingWindPercent = min(70.0, floorWind + 10.0)
+        activeWindPercent = floorWind
+        switchedToWorkingWind = false
 
         self.config = sanitized
         self.originalParams = originalParams
@@ -212,17 +250,20 @@ struct PIDTunerEngine {
         self.samples = []
         self.elapsedSeconds = 0
         self.stableWindowSeconds = 0
-        self.preheatIntegralFire = 55.0
+        self.preheatIntegralFire = 58.0
         self.verifyTemps = []
+        self.verifyPostWindTemps = []
         self.verifyFires = []
+        self.verifyWindDisturbanceApplied = false
         self.highFireStreakSeconds = 0
         self.highFireStartTemp = nil
         self.phase = .stabilizing
 
-        let initFireRaw = 800 // 80.0% 起步预热火力
+        let initFireRaw = 850 // 85.0% 低风快升起步
+        let initWindRaw = Int((activeWindPercent * 10).rounded())
         self.lastCommandedFireRaw = initFireRaw
-        let windRaw = Int((effectiveWindPercent * 10).rounded())
-        return [.startHeating(windRaw: windRaw, fireRaw: initFireRaw)]
+        self.lastCommandedWindRaw = initWindRaw
+        return [.startHeating(windRaw: initWindRaw, fireRaw: initFireRaw)]
     }
 
     /// 手动取消或外部异常中止，返回立即停火 + 还原原参数指令。
@@ -240,23 +281,30 @@ struct PIDTunerEngine {
         return commands
     }
 
-    /// 每秒消费一帧实测遥测，推进状态机并返回本秒需要下发给烘豆机的指令列表。
-    mutating func tick(beanTemp: Double, currentFirePower: Double?) -> [Command] {
+    /// 每秒消费一帧实测遥测，自动协同调度风力与火力。
+    mutating func tick(beanTemp: Double, currentFirePower: Double?, currentWindPower: Double? = nil) -> [Command] {
         guard phase.isRunning else { return [] }
         elapsedSeconds += 1
 
         let fireNow = currentFirePower ?? lastCommandedFireRaw.map { Double($0) / 10.0 } ?? 0
+        let windNow = currentWindPower ?? activeWindPercent
         let activeTarget: Double? = {
             switch phase {
-            case .stabilizing, .relayOscillation: return config.setpointTemp
+            case .stabilizing, .probingWind, .relayOscillation: return config.setpointTemp
             case .probingScale: return probeTargetTemp
             case .verifying: return verifyTargetTemp
             default: return nil
             }
         }()
-        samples.append(Sample(elapsed: elapsedSeconds, beanTemp: beanTemp, targetTemp: activeTarget, firePower: fireNow))
+        samples.append(Sample(
+            elapsed: elapsedSeconds,
+            beanTemp: beanTemp,
+            targetTemp: activeTarget,
+            firePower: fireNow,
+            windPower: windNow
+        ))
 
-        // 1. 硬过温保护（最高优先级）
+        // 1. 硬过温保护
         if beanTemp >= Self.maxSafeTemp {
             return abort(
                 reason: String(format: "豆温达到安全上限 %.1f ℃（≥ %.0f ℃），已自动停火保护", beanTemp, Self.maxSafeTemp),
@@ -266,10 +314,10 @@ struct PIDTunerEngine {
 
         // 2. 总时长硬超时保护
         if elapsedSeconds >= Self.maxTotalDurationSeconds {
-            return abort(reason: "校准耗时超过 8 分钟上限，已自动停火保护", emergency: true)
+            return abort(reason: "校准耗时超过 9 分钟上限，已自动停火保护", emergency: true)
         }
 
-        // 3. 满火爬温异常保护：仅当处于预热/探测阶段、火力 ≥88% 且距离目标仍低 >8℃，连续 45 秒温升 <1.5℃ 才判定加热能力不足或探头异常
+        // 3. 满火爬温异常保护
         let belowTargetByMoreThan8 = activeTarget.map { ($0 - beanTemp) > 8.0 } ?? false
         if fireNow >= 88.0 && belowTargetByMoreThan8 {
             if highFireStartTemp == nil {
@@ -281,7 +329,7 @@ struct PIDTunerEngine {
                    let baseTemp = highFireStartTemp,
                    beanTemp - baseTemp < Self.stuckHeatMinTempRise {
                     return abort(
-                        reason: String(format: "持续高火 45 秒温升不足（当前 %.1f ℃），请适当降低校准温度或风力后重试，已自动停火", beanTemp),
+                        reason: String(format: "持续满火 45 秒温升不足（当前 %.1f ℃），请适当降低校准温度后重试，已自动停火", beanTemp),
                         emergency: true
                     )
                 }
@@ -294,6 +342,8 @@ struct PIDTunerEngine {
         switch phase {
         case .stabilizing:
             return handleStabilizing(beanTemp: beanTemp)
+        case .probingWind:
+            return handleProbingWind(beanTemp: beanTemp)
         case .relayOscillation:
             return handleRelayOscillation(beanTemp: beanTemp)
         case .probingScale:
@@ -305,47 +355,108 @@ struct PIDTunerEngine {
         }
     }
 
-    // MARK: - 阶段 1：自适应 PI 预热稳温（自动找到当前风力/豆量下的真实热平衡火力）
+    // MARK: - 阶段 1：风火协同预热稳温
 
     private mutating func handleStabilizing(beanTemp: Double) -> [Command] {
+        var commands: [Command] = []
         let error = config.setpointTemp - beanTemp
-        // 仅在距离目标不太远（|error| <= 40℃）时累积积分，避免冷机阶段积分饱和过冲，同时彻底消除高风/空锅稳态差
-        if abs(error) <= 40.0 {
-            preheatIntegralFire = min(Self.maxPreheatFirePercent, max(20.0, preheatIntegralFire + error * 0.08))
-        }
-        let desiredFirePercent = min(Self.maxPreheatFirePercent, max(15.0, preheatIntegralFire + error * 1.1))
 
-        if abs(error) <= 3.5 {
+        // 逼近目标温 18℃ 以内时，从安全低风平滑切入工作风力
+        if !switchedToWorkingWind && error <= 18.0 {
+            switchedToWorkingWind = true
+            activeWindPercent = baseWorkingWindPercent
+            let windRaw = Int((activeWindPercent * 10).rounded())
+            if windRaw != lastCommandedWindRaw {
+                lastCommandedWindRaw = windRaw
+                commands.append(.setWindPower(raw: windRaw))
+            }
+        }
+
+        // 若工作风力下积分火力已逼近 80% 仍偏冷，自动向下微调 5% 风力（不低于安全下限）给继电振荡留足双向火力余量
+        if switchedToWorkingWind && preheatIntegralFire >= 79.0 && error > 3.0 && activeWindPercent > minSafeWindPercent {
+            activeWindPercent = max(minSafeWindPercent, activeWindPercent - 5.0)
+            baseWorkingWindPercent = activeWindPercent
+            let windRaw = Int((activeWindPercent * 10).rounded())
+            if windRaw != lastCommandedWindRaw {
+                lastCommandedWindRaw = windRaw
+                commands.append(.setWindPower(raw: windRaw))
+            }
+        }
+
+        if abs(error) <= 40.0 {
+            preheatIntegralFire = min(Self.maxPreheatFirePercent, max(20.0, preheatIntegralFire + error * 0.09))
+        }
+        let desiredFirePercent = min(Self.maxPreheatFirePercent, max(15.0, preheatIntegralFire + error * 1.15))
+
+        if switchedToWorkingWind && abs(error) <= 3.5 {
             stableWindowSeconds += 1
         } else {
             stableWindowSeconds = 0
         }
 
         if stableWindowSeconds >= 8 {
-            // 继承实测热平衡火力作为继电中心，确保高/低两档围绕目标温度对称振荡
-            let effectiveAmp = min(config.relayAmplitude, max(12.0, min(Self.maxRelayFirePercent - preheatIntegralFire, preheatIntegralFire - 15.0)))
-            relayBaseFire = min(Self.maxRelayFirePercent - 12.0, max(25.0, preheatIntegralFire))
-            if effectiveAmp < config.relayAmplitude {
-                config.relayAmplitude = max(12.0, effectiveAmp)
-            }
-            relayHigh = beanTemp <= config.setpointTemp
-            relayStartElapsed = elapsedSeconds
-            phase = .relayOscillation(completedCycles: 0, targetCycles: Self.requiredRelayCycles)
-            let fireRaw = relayFireRaw(high: relayHigh)
+            // 锁定稳态平衡火力，进入阶段 2：风力热敏扫频（为自动风力/风火前馈建立实机参数）
+            equilibriumFirePercent = min(82.0, max(25.0, preheatIntegralFire))
+            let stepWind = min(Self.maxTuningWindPercent, activeWindPercent + Self.windProbeStepPercent)
+            windProbeStepApplied = max(5.0, stepWind - activeWindPercent)
+            activeWindPercent = stepWind
+            windProbeStartElapsed = elapsedSeconds
+            windProbeBaseTemp = beanTemp
+            windProbeMinTemp = beanTemp
+            phase = .probingWind(elapsed: 0, total: Self.windProbeDurationSeconds)
+
+            let fireRaw = Int((equilibriumFirePercent * 10).rounded())
+            let windRaw = Int((activeWindPercent * 10).rounded())
             lastCommandedFireRaw = fireRaw
-            return [.setFirePower(raw: fireRaw)]
+            lastCommandedWindRaw = windRaw
+            return [.setFirePower(raw: fireRaw), .setWindPower(raw: windRaw)]
         }
 
-        // 火力变化超过 1% 再写寄存器，避免每秒发微小抖动指令占用 BLE 空口
         let nextRaw = Int((desiredFirePercent * 10).rounded())
-        if let prev = lastCommandedFireRaw, abs(nextRaw - prev) < 10 {
-            return []
+        if lastCommandedFireRaw.map({ abs(nextRaw - $0) >= 10 }) ?? true {
+            lastCommandedFireRaw = nextRaw
+            commands.append(.setFirePower(raw: nextRaw))
         }
-        lastCommandedFireRaw = nextRaw
-        return [.setFirePower(raw: nextRaw)]
+        return commands
     }
 
-    // MARK: - 阶段 2：Åström–Hägglund 继电振荡
+    // MARK: - 阶段 2：风力热敏扫频（固定火力 + 主动风力阶跃）
+
+    private mutating func handleProbingWind(beanTemp: Double) -> [Command] {
+        let elapsedInProbe = elapsedSeconds - windProbeStartElapsed
+        windProbeMinTemp = min(windProbeMinTemp, beanTemp)
+
+        if elapsedInProbe < Self.windProbeDurationSeconds {
+            phase = .probingWind(elapsed: elapsedInProbe, total: Self.windProbeDurationSeconds)
+            return []
+        }
+
+        // 计算每 +10% 风力带来的降温幅度，以及维持等温所需的等效火力补偿（%/10%风力）
+        let measuredDrop = max(0.5, windProbeBaseTemp - windProbeMinTemp)
+        tempDropPer10PctWind = (measuredDrop / windProbeStepApplied) * 10.0
+        // 用当前平衡点估算本地热增益 K ≈ (baseTemp - 25) / equilibriumFire，折算等效补火量
+        let localThermalGain = max(0.8, (windProbeBaseTemp - 25.0) / max(15.0, equilibriumFirePercent))
+        fireCompPer10PctWind = min(20.0, max(1.0, tempDropPer10PctWind / localThermalGain))
+
+        // 恢复工作风力，并立刻以平衡火力为中心切入阶段 3：继电振荡
+        activeWindPercent = baseWorkingWindPercent
+        let effectiveAmp = min(config.relayAmplitude, max(12.0, min(Self.maxRelayFirePercent - equilibriumFirePercent, equilibriumFirePercent - 15.0)))
+        if effectiveAmp < config.relayAmplitude {
+            config.relayAmplitude = max(12.0, effectiveAmp)
+        }
+        relayBaseFire = min(Self.maxRelayFirePercent - 12.0, max(25.0, equilibriumFirePercent))
+        relayHigh = beanTemp <= config.setpointTemp
+        relayStartElapsed = elapsedSeconds
+        phase = .relayOscillation(completedCycles: 0, targetCycles: Self.requiredRelayCycles)
+
+        let windRaw = Int((activeWindPercent * 10).rounded())
+        let fireRaw = relayFireRaw(high: relayHigh)
+        lastCommandedWindRaw = windRaw
+        lastCommandedFireRaw = fireRaw
+        return [.setWindPower(raw: windRaw), .setFirePower(raw: fireRaw)]
+    }
+
+    // MARK: - 阶段 3：Åström–Hägglund 继电振荡
 
     private func relayFireRaw(high: Bool) -> Int {
         let percent = high
@@ -372,7 +483,7 @@ struct PIDTunerEngine {
         let relaySamples = samples.filter { $0.elapsed >= relayStartElapsed }
         let extracted = Self.extractExtrema(from: relaySamples, setpoint: config.setpointTemp)
         let completedCycles = min(extracted.peaks.count, extracted.troughs.count)
-        let effectiveCycles = max(0, completedCycles - 1) // 丢弃第 1 轮启动过渡
+        let effectiveCycles = max(0, completedCycles - 1)
 
         if effectiveCycles >= Self.requiredRelayCycles || (elapsedSeconds - relayStartElapsed >= 160 && effectiveCycles >= 2) {
             let validPeaks = Array(extracted.peaks.dropFirst())
@@ -386,7 +497,7 @@ struct PIDTunerEngine {
             ultimateGainKu = ku
             ultimatePeriodTu = tu
 
-            // 进入阶段 3：固件标度探测（打开原 PID，给 +10℃ 目标阶跃观察机器火力增量）
+            // 进入阶段 4：固件标度探测
             probeStartElapsed = elapsedSeconds
             probeBaseFire = samples.last?.firePower ?? relayBaseFire
             probePeakFire = probeBaseFire
@@ -400,7 +511,7 @@ struct PIDTunerEngine {
         return commands
     }
 
-    // MARK: - 阶段 3：固件 PID 标度自校准
+    // MARK: - 阶段 4：固件 PID 标度自校准
 
     private mutating func handleProbingScale(beanTemp: Double, currentFirePower: Double) -> [Command] {
         let elapsedInProbe = elapsedSeconds - probeStartElapsed
@@ -410,15 +521,11 @@ struct PIDTunerEngine {
 
         guard elapsedInProbe >= Self.probeDurationSeconds else { return [] }
 
-        // 根据首 8 秒最大火力跳变量估算固件每单位 P 对应的物理增益（%/℃）
         let fireJump = max(0.0, probePeakFire - probeBaseFire)
-        let stepError = 10.0
         let origP = Double(max(1, originalParams.paramP))
         if fireJump >= 5.0 && probePeakFire < 98.0 {
-            let rawScale = (fireJump / stepError) / origP
-            estimatedScaleP = min(2.5, max(0.18, rawScale))
+            estimatedScaleP = min(2.5, max(0.18, (fireJump / 10.0) / origP))
         } else {
-            // 若火力打满饱和或原始 P=0，采用 E-Meter230 实机经验基准标度
             estimatedScaleP = 0.65
         }
 
@@ -431,10 +538,12 @@ struct PIDTunerEngine {
         )
         candidateParams = recommended
 
-        // 进入阶段 4：写入推荐参数并跑 45 秒闭环阶跃验证
+        // 进入阶段 5：闭环阶跃 + 第 22 秒 +10% 风力扰动验证
         verifyStartElapsed = elapsedSeconds
         verifyTargetTemp = min(200.0, max(config.setpointTemp + 8.0, beanTemp + 8.0))
+        verifyWindDisturbanceApplied = false
         verifyTemps = []
+        verifyPostWindTemps = []
         verifyFires = []
         phase = .verifying(elapsed: 0, total: Self.verifyDurationSeconds)
         let targetRaw = Int((verifyTargetTemp * 10).rounded())
@@ -444,23 +553,40 @@ struct PIDTunerEngine {
         ]
     }
 
-    // MARK: - 阶段 4：闭环验证与评分
+    // MARK: - 阶段 5：闭环 + 抗风扰验证与评分
 
     private mutating func handleVerifying(beanTemp: Double, currentFirePower: Double) -> [Command] {
         verifyTemps.append(beanTemp)
         verifyFires.append(currentFirePower)
         let elapsedInVerify = elapsedSeconds - verifyStartElapsed
+        var commands: [Command] = []
+
+        // 第 22 秒主动注入 +10% 风力阶跃扰动，检验新 PID 在烘焙中途切风时的真实抗扰能力
+        if !verifyWindDisturbanceApplied && elapsedInVerify >= Self.verifyWindStepAtSecond {
+            verifyWindDisturbanceApplied = true
+            let disturbedWind = min(Self.maxTuningWindPercent, baseWorkingWindPercent + Self.verifyWindStepPercent)
+            activeWindPercent = disturbedWind
+            let windRaw = Int((disturbedWind * 10).rounded())
+            lastCommandedWindRaw = windRaw
+            commands.append(.setWindPower(raw: windRaw))
+        }
+        if verifyWindDisturbanceApplied {
+            verifyPostWindTemps.append(beanTemp)
+        }
 
         if elapsedInVerify < Self.verifyDurationSeconds {
             phase = .verifying(elapsed: elapsedInVerify, total: Self.verifyDurationSeconds)
-            return []
+            return commands
         }
 
         let overshoot = max(0.0, (verifyTemps.max() ?? verifyTargetTemp) - verifyTargetTemp)
-        let tailTemps = verifyTemps.suffix(15)
+        let tailTemps = verifyTemps.suffix(12)
         let steadyMAE: Double = tailTemps.isEmpty
             ? 0
             : tailTemps.reduce(0.0) { $0 + abs($1 - verifyTargetTemp) } / Double(tailTemps.count)
+        let windDip = verifyPostWindTemps.isEmpty
+            ? 0
+            : max(0.0, verifyTargetTemp - (verifyPostWindTemps.min() ?? verifyTargetTemp))
 
         let fireJitter: Double = {
             guard verifyFires.count >= 2 else { return 0 }
@@ -472,23 +598,34 @@ struct PIDTunerEngine {
         }()
 
         let recommended = candidateParams ?? originalParams
+        let profile = WindThermalProfile(
+            calibratedAt: Date(),
+            referenceTemp: config.setpointTemp,
+            baseWindPercent: baseWorkingWindPercent,
+            equilibriumFirePercent: equilibriumFirePercent,
+            tempDropPer10PctWind: tempDropPer10PctWind,
+            fireCompensationPer10PctWind: fireCompPer10PctWind,
+            ultimateGain: ultimateGainKu,
+            ultimatePeriod: ultimatePeriodTu,
+            estimatedFirmwareScale: estimatedScaleP
+        )
+
         let summary: String
-        if overshoot <= 1.5 && steadyMAE <= 1.2 {
-            summary = "闭环验证表现优秀：超调仅 \(String(format: "%.1f", overshoot))℃，稳态误差 \(String(format: "%.1f", steadyMAE))℃，建议保留新参数。"
-        } else if overshoot <= 3.0 && steadyMAE <= 2.5 {
-            summary = "闭环验证表现良好：超调 \(String(format: "%.1f", overshoot))℃，稳态误差 \(String(format: "%.1f", steadyMAE))℃，可直接用于跟线烘焙。"
+        if overshoot <= 1.8 && steadyMAE <= 1.5 {
+            summary = String(format: "闭环与抗风扰表现优秀：超调 %.1f℃，切风回落 %.1f℃，已同步保存风力热敏模型供后续自动风力使用。", overshoot, windDip)
+        } else if overshoot <= 3.2 && steadyMAE <= 2.5 {
+            summary = String(format: "闭环表现良好：超调 %.1f℃，稳态误差 %.1f℃，已保存本机风力热敏模型。", overshoot, steadyMAE)
         } else {
-            summary = "验证阶段波动偏大（超调 \(String(format: "%.1f", overshoot))℃，误差 \(String(format: "%.1f", steadyMAE))℃），建议切换「平稳防超调」重测或恢复原参数。"
+            summary = String(format: "验证波动偏大（超调 %.1f℃，误差 %.1f℃），建议切「平稳防超调」重测或恢复原参数。", overshoot, steadyMAE)
         }
 
         let result = Result(
             originalParams: originalParams,
             recommendedParams: recommended,
-            ultimateGain: ultimateGainKu,
-            ultimatePeriod: ultimatePeriodTu,
-            estimatedFirmwareScale: estimatedScaleP,
+            thermalProfile: profile,
             verificationOvershoot: overshoot,
             verificationSteadyMAE: steadyMAE,
+            verificationWindDip: windDip,
             verificationFireJitter: fireJitter,
             summary: summary
         )
@@ -496,9 +633,8 @@ struct PIDTunerEngine {
         return [.stopHeating]
     }
 
-    // MARK: - 纯算法静态函数（便于直接单测）
+    // MARK: - 纯算法静态函数
 
-    /// 从继电振荡段采样中按跨中心点半周期提取每个完整波峰与波谷。
     static func extractExtrema(
         from samples: [Sample],
         setpoint: Double
@@ -526,7 +662,6 @@ struct PIDTunerEngine {
                     }
                 }
             } else {
-                // 穿过中心点：封存刚才这个半周期的真实极值
                 if inUpper {
                     peaks.append((sec: extremeSec, temp: extremeTemp))
                 } else {
@@ -540,7 +675,6 @@ struct PIDTunerEngine {
         return (peaks, troughs)
     }
 
-    /// Åström–Hägglund 描述函数法计算临界增益 Ku（%/℃）与临界周期 Tu（秒）。
     static func computeRelayModel(
         peaks: [(sec: Int, temp: Double)],
         troughs: [(sec: Int, temp: Double)],
@@ -570,7 +704,6 @@ struct PIDTunerEngine {
         return (ku, tu)
     }
 
-    /// 结合识别出的 (Ku, Tu) 与探测到的固件增益标度 scaleP，合成安全的 E-Meter230 整型 R20–R23 参数。
     static func synthesizeParams(
         ku: Double,
         tu: Double,
@@ -582,18 +715,15 @@ struct PIDTunerEngine {
         let ti = max(12.0, tu * style.tiMultiplier)
         let td = max(1.0, tu / style.tdDivisor)
 
-        // 保持 1000ms（与 1Hz 曲线跟随对齐）；若用户原值在 500...2000ms 内则沿用
         let cycleMs = (500...2000).contains(original.pidCycle) ? original.pidCycle : 1000
         let cycleSec = Double(cycleMs) / 1000.0
 
         let rawP = Int((targetKp / max(0.15, scaleP)).rounded())
         let clampedP = min(45, max(2, rawP))
 
-        // 固件积分项相对比例项通常偏敏感（默认 P=6, I=1），按 cycle/Ti 保守换算并限制在 [1, 15]
         let rawI = Int((Double(clampedP) * (cycleSec / ti) * 8.0).rounded())
         let clampedI = min(15, max(1, rawI))
 
-        // 微分项抑制超调但过高会放大小数噪声（默认 P=6, D=8），限制在 [2, 35]
         let rawD = Int((Double(clampedP) * (td / max(1.0, cycleSec)) * 0.35).rounded())
         let clampedD = min(35, max(2, rawD))
 

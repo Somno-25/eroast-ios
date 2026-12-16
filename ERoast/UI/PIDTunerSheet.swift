@@ -6,6 +6,7 @@ import SwiftUI
 /// 醒目急停按钮，以及校准完成后的参数对比与一键恢复原参数。
 struct PIDTunerSheet: View {
     @ObservedObject private var tuner = ERoastCentral.shared.pidTuner
+    @EnvironmentObject private var settings: AppSettings
     @Binding var isPresented: Bool
 
     @State private var config = PIDTunerEngine.Config()
@@ -24,7 +25,7 @@ struct PIDTunerSheet: View {
                     switch tuner.phase {
                     case .idle:
                         setupView
-                    case .stabilizing, .relayOscillation, .probingScale, .verifying:
+                    case .stabilizing, .probingWind, .relayOscillation, .probingScale, .verifying:
                         runningView
                     case .completed(let result):
                         completedView(result)
@@ -38,11 +39,6 @@ struct PIDTunerSheet: View {
         }
         .background(Theme.bg.ignoresSafeArea())
         .interactiveDismissDisabled(tuner.isRunning)
-        .onAppear {
-            if config.windPercent < currentMinWindFloor {
-                config.windPercent = currentMinWindFloor
-            }
-        }
     }
 
     // MARK: - 顶栏
@@ -84,15 +80,15 @@ struct PIDTunerSheet: View {
                     Image(systemName: "shield.lefthalf.filled")
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(Theme.accent)
-                    Text("自动校准说明与安全保护")
+                    Text("风火全自动接管校准")
                         .font(Theme.text(13, .semibold))
                         .foregroundStyle(Theme.fg)
                 }
-                Text("流程约 3–5 分钟：预热稳温 → 继电振荡识别热工特性（Ku/Tu）→ 探测固件标度 → 写入新参数闭环验证 45 秒 → 自动停火。")
+                Text("流程约 4–5 分钟：风火协同快升稳温 → 风力热敏扫频（为自动风力建模）→ 继电振荡识别 Ku/Tu → 探测固件标度 → 闭环 + 切风抗扰验证 → 自动停火。")
                     .font(Theme.text(12))
                     .foregroundStyle(Theme.fg2)
                     .fixedSize(horizontal: false, vertical: true)
-                Text("建议空机或装入廉价试机豆进行。全程启用 215℃ 硬上限停火、45 秒升温异常保护、8 分钟超时及蓝牙断连急停，且自动备份原参数支持一键还原。")
+                Text("全程由 App 自动控制风力（安全范围 \(String(format: "%.0f", currentMinWindFloor))%–90%）与火力，内置 215℃ 硬上限、升温异常、9 分钟超时及断连急停，并自动备份原参数。")
                     .font(Theme.text(11))
                     .foregroundStyle(Theme.fg3)
                     .fixedSize(horizontal: false, vertical: true)
@@ -104,25 +100,41 @@ struct PIDTunerSheet: View {
                     .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Theme.line, lineWidth: 0.5))
             )
 
+            if let saved = settings.windThermalProfile {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("已存本机热工档案 · \(Format.dateTime(saved.calibratedAt))")
+                        .font(Theme.text(11, .medium))
+                        .foregroundStyle(Theme.fg3)
+                    Text(String(format: "基准 %.0f℃ @ 风力 %.0f%%（平衡火力 %.0f%%） · 每 +10%% 风力降温 %.1f℃ / 补火 +%.1f%%",
+                                saved.referenceTemp, saved.baseWindPercent, saved.equilibriumFirePercent,
+                                saved.tempDropPer10PctWind, saved.fireCompensationPer10PctWind))
+                        .font(Theme.number(11))
+                        .foregroundStyle(Theme.fg2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(11)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.fill.opacity(0.45)))
+            }
+
             VStack(alignment: .leading, spacing: 0) {
                 SettingRow(title: "校准目标温度", subtitle: "建议设在 150–170 ℃（常用中段温区）") {
                     stepperControl(
                         valueText: String(format: "%.0f ℃", config.setpointTemp),
-                        canDecrease: config.setpointTemp > 130,
+                        canDecrease: config.setpointTemp > 125,
                         canIncrease: config.setpointTemp < 185,
-                        onDecrease: { config.setpointTemp = max(130, config.setpointTemp - 5) },
+                        onDecrease: { config.setpointTemp = max(125, config.setpointTemp - 5) },
                         onIncrease: { config.setpointTemp = min(185, config.setpointTemp + 5) }
                     )
                 }
                 Hairline()
-                SettingRow(title: "校准固定风力", subtitle: String(format: "不低于安全下限 %.0f %%（R28）", currentMinWindFloor)) {
-                    stepperControl(
-                        valueText: String(format: "%.0f %%", config.windPercent),
-                        canDecrease: config.windPercent > currentMinWindFloor,
-                        canIncrease: config.windPercent < 100,
-                        onDecrease: { config.windPercent = max(currentMinWindFloor, config.windPercent - 5) },
-                        onIncrease: { config.windPercent = min(100, config.windPercent + 5) }
-                    )
+                SettingRow(title: "风力控制模式", subtitle: String(format: "自动协同（安全下限 %.0f %%，自动扫频 + 抗扰）", currentMinWindFloor)) {
+                    Text("全自动")
+                        .font(Theme.text(12, .semibold))
+                        .foregroundStyle(Theme.accent)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(Theme.accent.opacity(0.14)))
                 }
             }
             .padding(.horizontal, 12)
@@ -196,7 +208,7 @@ struct PIDTunerSheet: View {
                     Text(tuner.phase.title)
                         .font(Theme.text(14, .semibold))
                         .foregroundStyle(Theme.fg)
-                    Text("已耗时 \(Format.clock(tuner.elapsedSeconds)) · 锁定风力 \(String(format: "%.0f%%", tuner.effectiveWindPercent))")
+                    Text("已耗时 \(Format.clock(tuner.elapsedSeconds)) · 实时风力 \(String(format: "%.0f%%", latest?.windPower ?? tuner.activeWindPercent))")
                         .font(Theme.number(12))
                         .foregroundStyle(Theme.fg3)
                 }
@@ -205,10 +217,11 @@ struct PIDTunerSheet: View {
             .padding(12)
             .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.fill))
 
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 metricBox("实时豆温", latest.map { "\(Format.temp($0.beanTemp))℃" } ?? "--", accent: true)
                 metricBox("阶段目标", latest?.targetTemp.map { "\(Format.temp($0))℃" } ?? "--", accent: false)
-                metricBox("当前火力", latest.map { String(format: "%.0f%%", $0.firePower) } ?? "--", accent: false)
+                metricBox("火力", latest.map { String(format: "%.0f%%", $0.firePower) } ?? "--", accent: false)
+                metricBox("风力", latest.map { String(format: "%.0f%%", $0.windPower) } ?? "--", accent: false)
             }
 
             liveChart
@@ -261,11 +274,28 @@ struct PIDTunerSheet: View {
             .padding(12)
             .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.fill.opacity(0.6)))
 
-            HStack(spacing: 10) {
-                metricBox("验证超调", String(format: "%.1f ℃", result.verificationOvershoot), accent: result.verificationOvershoot <= 1.5)
-                metricBox("稳态误差", String(format: "%.1f ℃", result.verificationSteadyMAE), accent: result.verificationSteadyMAE <= 1.2)
-                metricBox("临界周期 Tu", String(format: "%.0f s", result.ultimatePeriod), accent: false)
+            HStack(spacing: 8) {
+                metricBox("验证超调", String(format: "%.1f ℃", result.verificationOvershoot), accent: result.verificationOvershoot <= 1.8)
+                metricBox("切风回落", String(format: "%.1f ℃", result.verificationWindDip), accent: result.verificationWindDip <= 2.0)
+                metricBox("临界周期 Tu", String(format: "%.0f s", result.thermalProfile.ultimatePeriod), accent: false)
             }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("本机风力热敏模型（已保存，供后续自动风力使用）")
+                    .font(Theme.text(11, .semibold))
+                    .foregroundStyle(Theme.fg2)
+                Text(String(format: "基准风力 %.0f%% 下平衡火力 %.0f%% · 每加 10%% 风力约降温 %.1f ℃，等效需补火 +%.1f %%",
+                            result.thermalProfile.baseWindPercent,
+                            result.thermalProfile.equilibriumFirePercent,
+                            result.thermalProfile.tempDropPer10PctWind,
+                            result.thermalProfile.fireCompensationPer10PctWind))
+                    .font(Theme.number(12))
+                    .foregroundStyle(Theme.fg)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.fill.opacity(0.6)))
 
             if let note = tuner.statusNote {
                 Text(note)

@@ -102,7 +102,8 @@ final class PIDTunerController: ObservableObject {
     @Published private(set) var phase: PIDTunerEngine.Phase = .idle
     @Published private(set) var samples: [PIDTunerEngine.Sample] = []
     @Published private(set) var elapsedSeconds: Int = 0
-    @Published private(set) var effectiveWindPercent: Double = 60.0
+    @Published private(set) var activeWindPercent: Double = 55.0
+    @Published private(set) var minSafeWindPercent: Double = 50.0
     @Published private(set) var statusNote: String?
 
     private var engine = PIDTunerEngine()
@@ -125,8 +126,8 @@ final class PIDTunerController: ObservableObject {
         return cmds
     }
 
-    fileprivate func tick(beanTemp: Double, currentFirePower: Double?) -> [PIDTunerEngine.Command] {
-        let cmds = engine.tick(beanTemp: beanTemp, currentFirePower: currentFirePower)
+    fileprivate func tick(beanTemp: Double, currentFirePower: Double?, currentWindPower: Double?) -> [PIDTunerEngine.Command] {
+        let cmds = engine.tick(beanTemp: beanTemp, currentFirePower: currentFirePower, currentWindPower: currentWindPower)
         syncFromEngine()
         return cmds
     }
@@ -158,7 +159,8 @@ final class PIDTunerController: ObservableObject {
         phase = engine.phase
         samples = engine.samples
         elapsedSeconds = engine.elapsedSeconds
-        effectiveWindPercent = engine.effectiveWindPercent
+        activeWindPercent = engine.activeWindPercent
+        minSafeWindPercent = engine.minSafeWindPercent
     }
 }
 
@@ -1107,8 +1109,8 @@ final class ERoastCentral: NSObject, ObservableObject {
             originalParams: snapshot,
             hardwareMinWindPercent: telemetry?.minWindPower
         )
-        appendLog(String(format: "开始在线 PID 校准：目标 %.0f ℃ · 风力 %.0f %% · 风格 %@（原参数 P=%d I=%d D=%d）",
-                         config.setpointTemp, pidTuner.effectiveWindPercent, config.style.title,
+        appendLog(String(format: "开始全自动风火 PID 校准：目标 %.0f ℃ · 风力下限 %.0f %% · 风格 %@（原参数 P=%d I=%d D=%d）",
+                         config.setpointTemp, pidTuner.minSafeWindPercent, config.style.title,
                          snapshot.paramP, snapshot.paramI, snapshot.paramD))
         executePIDTunerCommands(commands)
     }
@@ -1144,6 +1146,8 @@ final class ERoastCentral: NSObject, ObservableObject {
                         try await self.writeRegister(address: RegisterMap.Address.firePower, value: fireRaw)
                     case .setFirePower(let raw):
                         try await self.writeRegister(address: RegisterMap.Address.firePower, value: raw)
+                    case .setWindPower(let raw):
+                        try await self.writeRegister(address: RegisterMap.Address.windPower, value: raw)
                     case .enablePID(let targetRaw):
                         try await self.writeRegister(address: RegisterMap.Address.targetTemp, value: targetRaw)
                         try await self.writeRegister(address: RegisterMap.Address.pid, value: 1)
@@ -1904,7 +1908,17 @@ final class ERoastCentral: NSObject, ObservableObject {
         // 在线 PID 校准运行期间独占遥测消费，屏蔽烘焙记录、曲线跟随与自动排豆，防止生成假锅次
         if pidTuner.isRunning {
             if let beanTemp = telemetry.beanTemp {
-                let cmds = pidTuner.tick(beanTemp: beanTemp, currentFirePower: telemetry.firePower)
+                let cmds = pidTuner.tick(
+                    beanTemp: beanTemp,
+                    currentFirePower: telemetry.firePower,
+                    currentWindPower: telemetry.windPower
+                )
+                if case .completed(let result) = pidTuner.phase {
+                    settings.windThermalProfile = result.thermalProfile
+                    appendLog(String(format: "已保存风力热敏档案：+10%% 风力约降温 %.1f ℃，等效补火 +%.1f %%",
+                                     result.thermalProfile.tempDropPer10PctWind,
+                                     result.thermalProfile.fireCompensationPer10PctWind))
+                }
                 if !cmds.isEmpty {
                     executePIDTunerCommands(cmds)
                 }

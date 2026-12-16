@@ -21,6 +21,7 @@ final class AppSettings: ObservableObject {
         static let hubToken = "hubToken"
         static let hubAutoSync = "hubAutoSync"
         static let liveActivityEnabled = "liveActivityEnabled"
+        static let windThermalProfile = "windThermalProfile"
     }
 
     /** 豆温整体偏移（℃），用来校准探头 */
@@ -90,6 +91,18 @@ final class AppSettings: ObservableObject {
         didSet { defaults.set(liveActivityEnabled, forKey: Key.liveActivityEnabled) }
     }
 
+    /** 在线 PID 校准测得的实机风力-火力热敏档案（供后续智能自动风力与风火前馈复用） */
+    @Published var windThermalProfile: WindThermalProfile? {
+        didSet {
+            if let profile = windThermalProfile,
+               let data = try? JSONEncoder().encode(profile) {
+                defaults.set(data, forKey: Key.windThermalProfile)
+            } else {
+                defaults.removeObject(forKey: Key.windThermalProfile)
+            }
+        }
+    }
+
     var autoWindConfig: RoastAutomation.AutoWindConfig {
         RoastAutomation.AutoWindConfig(
             enabled: autoWindEnabled,
@@ -139,5 +152,11 @@ final class AppSettings: ObservableObject {
         }
         hubAutoSync = defaults.object(forKey: Key.hubAutoSync) as? Bool ?? true
         liveActivityEnabled = defaults.object(forKey: Key.liveActivityEnabled) as? Bool ?? true
+        if let data = defaults.data(forKey: Key.windThermalProfile),
+           let decoded = try? JSONDecoder().decode(WindThermalProfile.self, from: data) {
+            windThermalProfile = decoded
+        } else {
+            windThermalProfile = nil
+        }
     }
 }
