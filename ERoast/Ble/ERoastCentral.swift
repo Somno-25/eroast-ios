@@ -94,6 +94,10 @@ final class ERoastDiagnostics: ObservableObject {
     @Published var notes: [ERoastCentral.LogEvent] = []
     @Published var registers: [Int: UInt16] = [:]
     @Published var channelSummary: String = ""
+    /// 固件 PID 4 步低温自动探测状态（仅在「应用日志」页展示，零主屏重绘开销）
+    @Published var pidProbeRunning = false
+    @Published var pidProbeStatus = ""
+    @Published var pidProbeReport: String?
 }
 
 /// 独立隔离的 PID 在线校准状态容器（仅由校准向导页订阅，避免高频校准状态污染主屏渲染）。
@@ -250,6 +254,7 @@ final class ERoastCentral: NSObject, ObservableObject {
     let diagnostics = ERoastDiagnostics()
     /// 在线 PID 自整定专用状态（独立隔离，不影响烘焙主屏刷新）
     let pidTuner = PIDTunerController()
+    private var pidProbeTask: Task<Void, Never>?
 
     // MARK: - 内部状态
 
@@ -561,6 +566,12 @@ final class ERoastCentral: NSObject, ObservableObject {
             lastDisconnectedTelemetry = snapshot
         }
         pidTuner.abortOnDisconnect()
+        if diagnostics.pidProbeRunning {
+            pidProbeTask?.cancel()
+            pidProbeTask = nil
+            diagnostics.pidProbeRunning = false
+            diagnostics.pidProbeStatus = "蓝牙已断开，探测中止（请在机身确认停火）"
+        }
         registers.removeAll()
         diagnostics.registers.removeAll()
         telemetry = nil
@@ -1176,6 +1187,148 @@ final class ERoastCentral: NSObject, ObservableObject {
                 }
             }
         }
+    }
+
+    // MARK: - 固件 PID 特性自动探测（应用日志页专用：4 步低温阶跃，自动停火并还原原参数）
+
+    func startPIDFirmwareProbe() {
+        guard Demo.screen == nil, case .ready = link else {
+            diagnostics.pidProbeStatus = "请先连接烘豆机后再运行探测"
+            return
+        }
+        guard !isRecording, !pidTuner.isRunning, !diagnostics.pidProbeRunning else {
+            diagnostics.pidProbeStatus = "当前正在烘焙或校准中，无法启动探测"
+            return
+        }
+        if let bt = telemetry?.beanTemp, bt >= 120.0 {
+            diagnostics.pidProbeStatus = String(format: "当前豆温 %.1f℃ 偏高，请冷却至 120℃ 以下再测", bt)
+            return
+        }
+
+        let originalParams = MachineParams(from: telemetry)
+        let safeWindRaw = max(550, effectiveMinWindRaw, Int(((telemetry?.minWindPower ?? 45.0) * 10).rounded()))
+        let deviceLabel = connectedName.isEmpty ? "E-Meter" : connectedName
+
+        diagnostics.pidProbeRunning = true
+        diagnostics.pidProbeReport = nil
+        diagnostics.pidProbeStatus = "正在备份原参数并启动低温探测…"
+        appendLog("开始固件 PID 4 步自动探测（原参数 周期=\(originalParams.pidCycle)ms P=\(originalParams.paramP) I=\(originalParams.paramI) D=\(originalParams.paramD)）")
+
+        pidProbeTask?.cancel()
+        pidProbeTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            var reportLines: [String] = [
+                "=== E-Meter 固件 PID 特性探测报告 ===",
+                "设备：\(deviceLabel)",
+                "原参数：R20=\(originalParams.pidCycle)ms, R21(P)=\(originalParams.paramP), R22(I)=\(originalParams.paramI), R23(D)=\(originalParams.paramD), R28=\(String(format: "%.0f", originalParams.minWindPower))%, R29=\(String(format: "%.0f", originalParams.hotPowerLimit))%",
+                "测试风力：\(String(format: "%.0f", Double(safeWindRaw) / 10.0))%（全程硬上限 150℃）",
+                "",
+            ]
+
+            let cases: [(label: String, p: Int, i: Int, d: Int, duration: Int)] = [
+                ("1/4 P基准 (P=6, I=0, D=0)", 6, 0, 0, 8),
+                ("2/4 P加倍 (P=12, I=0, D=0)", 12, 0, 0, 8),
+                ("3/4 I积分 (P=6, I=5, D=0)", 6, 5, 0, 10),
+                ("4/4 D微分 (P=6, I=0, D=15)", 6, 0, 15, 10),
+            ]
+
+            var abortedReason: String?
+            do {
+                try await self.writeRegister(address: RegisterMap.Address.pid, value: 0)
+                try await self.writeRegister(address: RegisterMap.Address.windPower, value: safeWindRaw)
+                try await self.writeRegister(address: RegisterMap.Address.startRoast, value: 1)
+                try await self.writeRegister(address: RegisterMap.Address.firePower, value: 0)
+
+                for testCase in cases {
+                    if Task.isCancelled { abortedReason = "用户手动中止"; break }
+                    guard case .ready = self.link else { abortedReason = "蓝牙连接断开"; break }
+                    if let bt = self.telemetry?.beanTemp, bt >= 150.0 {
+                        abortedReason = String(format: "豆温达到安全上限 %.1f℃", bt)
+                        break
+                    }
+
+                    // 每轮先关 PID 停火 2 秒清零固件内部积分器
+                    self.diagnostics.pidProbeStatus = "重置积分中 → 准备 \(testCase.label)…"
+                    try await self.writeRegister(address: RegisterMap.Address.pid, value: 0)
+                    try await self.writeRegister(address: RegisterMap.Address.firePower, value: 0)
+                    try await Task.sleep(for: .seconds(2))
+
+                    if Task.isCancelled { abortedReason = "用户手动中止"; break }
+
+                    // 写入本轮探测 PID 参数（周期固定 1000ms）
+                    try await self.writeRegister(address: RegisterMap.Address.pidCycle, value: 1000)
+                    try await self.writeRegister(address: RegisterMap.Address.paramP, value: testCase.p)
+                    try await self.writeRegister(address: RegisterMap.Address.paramI, value: testCase.i)
+                    try await self.writeRegister(address: RegisterMap.Address.paramD, value: testCase.d)
+
+                    let bt0 = self.telemetry?.beanTemp ?? 30.0
+                    let target = min(140.0, (bt0 + 10.0).rounded())
+                    let targetRaw = Int((target * 10.0).rounded())
+                    try await self.writeRegister(address: RegisterMap.Address.targetTemp, value: targetRaw)
+                    try await self.writeRegister(address: RegisterMap.Address.pid, value: 1)
+
+                    reportLines.append("--- \(testCase.label) | 起始BT=\(String(format: "%.1f", bt0))℃ 目标R9=\(String(format: "%.1f", target))℃ ---")
+                    reportLines.append("t(s) | BT(℃) | R9(℃) | ΔT(℃) | Fire%(R11) | Wind%(R12) | PID(R15)")
+
+                    for sec in 1...testCase.duration {
+                        self.diagnostics.pidProbeStatus = "\(testCase.label)（\(sec)/\(testCase.duration)s）"
+                        try await Task.sleep(for: .seconds(1))
+                        if Task.isCancelled { abortedReason = "用户手动中止"; break }
+                        guard case .ready = self.link else { abortedReason = "蓝牙连接断开"; break }
+                        let t = self.telemetry
+                        let bt = t?.beanTemp ?? 0
+                        let r9 = t?.targetTemp ?? target
+                        let fire = t?.firePower ?? 0
+                        let wind = t?.windPower ?? 0
+                        let pidFlag = (t?.pidEnabled == true) ? 1 : 0
+                        reportLines.append(String(format: "%2ds  | %5.1f | %5.1f | %+5.1f | %6.1f     | %5.1f      | %d",
+                                                  sec, bt, r9, r9 - bt, fire, wind, pidFlag))
+                        if bt >= 150.0 {
+                            abortedReason = String(format: "豆温达到安全上限 %.1f℃", bt)
+                            break
+                        }
+                    }
+                    reportLines.append("")
+                    if abortedReason != nil { break }
+                }
+            } catch {
+                if !Task.isCancelled {
+                    abortedReason = "通讯异常：\(error.localizedDescription)"
+                } else {
+                    abortedReason = "用户手动中止"
+                }
+            }
+
+            // 无论完成、取消还是异常，始终先停火再恢复原始 PID 参数
+            if case .ready = self.link {
+                self.diagnostics.pidProbeStatus = "正在停火并恢复原始 PID 参数…"
+                try? await self.writeRegister(address: RegisterMap.Address.stopOrDrop, value: 1)
+                try? await self.writeRegister(address: RegisterMap.Address.pid, value: 0)
+                try? await self.writeRegister(address: RegisterMap.Address.stopOrDrop, value: 1)
+                try? await self.writeRegister(address: RegisterMap.Address.pidCycle, value: originalParams.pidCycle)
+                try? await self.writeRegister(address: RegisterMap.Address.paramP, value: originalParams.paramP)
+                try? await self.writeRegister(address: RegisterMap.Address.paramI, value: originalParams.paramI)
+                try? await self.writeRegister(address: RegisterMap.Address.paramD, value: originalParams.paramD)
+                self.requestConfigRefresh()
+            }
+
+            if let abortedReason {
+                reportLines.append("结果：中止（\(abortedReason)），已停火并尝试恢复原参数。")
+                self.diagnostics.pidProbeStatus = "已中止：\(abortedReason)（已停火并恢复原参数）"
+                self.appendLog("固件 PID 探测中止：\(abortedReason)")
+            } else {
+                reportLines.append("结果：4 步探测全部完成，已自动停火并恢复原参数。")
+                self.diagnostics.pidProbeStatus = "探测完成（已停火并恢复原参数），点下方复制报告即可分析"
+                self.appendLog("固件 PID 4 步自动探测完成，已恢复原参数")
+            }
+            self.diagnostics.pidProbeReport = reportLines.joined(separator: "\n")
+            self.diagnostics.pidProbeRunning = false
+            self.pidProbeTask = nil
+        }
+    }
+
+    func stopPIDFirmwareProbe() {
+        pidProbeTask?.cancel()
     }
 
     /// 把发生变化的 PID 与保护参数写入烘豆机（逐条 FC06，仅写变更项，避免误覆写未改动的寄存器）。
@@ -1923,6 +2076,10 @@ final class ERoastCentral: NSObject, ObservableObject {
                     executePIDTunerCommands(cmds)
                 }
             }
+            return
+        }
+        // 固件 PID 探测期间同样屏蔽烘焙记录，防止生成假锅次
+        if diagnostics.pidProbeRunning {
             return
         }
         guard let second = telemetry.seconds else { return }
