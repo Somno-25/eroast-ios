@@ -58,8 +58,6 @@ private struct DiagnosticsBody: View {
     @Binding var copied: Bool
 
     @State private var frozenLog: [ERoastCentral.LogEvent]?
-    @State private var confirmStartProbe = false
-    @State private var copiedProbe = false
 
     private static let timeFormatter: DateFormatter = {
         let formatter = DateFormatter()
@@ -93,11 +91,6 @@ private struct DiagnosticsBody: View {
                             copied = false
                         }
                     }
-                }
-
-                // 固件 PID 公式低温自动探测（仅连接设备后可用，约 50 秒自动跑 4 组阶跃并还原原参数）
-                if isReady || diagnostics.pidProbeReport != nil {
-                    pidProbeCard
                 }
 
                 // 两段切换：人话事件日志 vs 底层报文/寄存器
@@ -260,68 +253,6 @@ private struct DiagnosticsBody: View {
         .padding(.vertical, 7)
     }
 
-    private var pidProbeCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
-                if diagnostics.pidProbeRunning {
-                    ProgressView().scaleEffect(0.7).frame(width: 14, height: 14)
-                } else {
-                    Image(systemName: "waveform.path.ecg")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Theme.accent)
-                }
-                Text("固件 PID 公式自动探测")
-                    .font(Theme.text(13, .semibold))
-                    .foregroundStyle(Theme.fg)
-                Spacer()
-                Text("约 50 秒 · 低温")
-                    .font(Theme.number(11))
-                    .foregroundStyle(Theme.fg3)
-            }
-
-            Text(diagnostics.pidProbeStatus.isEmpty
-                 ? "在 120℃ 以下自动依次测试 4 组 P/I/D（6/0/0 → 12/0/0 → 6/5/0 → 6/0/15）对 +10℃ 阶跃的火力输出，结束后自动停火并还原原参数。"
-                 : diagnostics.pidProbeStatus)
-                .font(Theme.text(12))
-                .foregroundStyle(Theme.fg2)
-                .fixedSize(horizontal: false, vertical: true)
-
-            HStack(spacing: 10) {
-                if diagnostics.pidProbeRunning {
-                    CapsuleButton("停止探测并停火", style: .danger) {
-                        ERoastCentral.shared.stopPIDFirmwareProbe()
-                    }
-                } else if isReady {
-                    CapsuleButton("开始 4 步自动探测", style: .secondary) {
-                        confirmStartProbe = true
-                    }
-                    .confirmationDialog("将在低温下短暂启动加热并自动测试 4 组 PID（约 50 秒，结束后自动停火并还原原参数），是否开始？", isPresented: $confirmStartProbe, titleVisibility: .visible) {
-                        Button("开始探测", role: .destructive) {
-                            ERoastCentral.shared.startPIDFirmwareProbe()
-                        }
-                        Button("取消", role: .cancel) {}
-                    }
-                }
-                if let report = diagnostics.pidProbeReport {
-                    CapsuleButton(copiedProbe ? "已复制探测报告" : "复制探测报告", style: .primary) {
-                        Platform.copyToPasteboard(report)
-                        copiedProbe = true
-                        Task { @MainActor in
-                            try? await Task.sleep(for: .seconds(2))
-                            copiedProbe = false
-                        }
-                    }
-                }
-            }
-        }
-        .padding(12)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Theme.fill.opacity(0.65))
-                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Theme.line, lineWidth: 0.5))
-        )
-    }
-
     private func fullReport() -> String {
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "--"
         let platformName = Platform.isMac ? "macOS" : "iOS/iPadOS"
@@ -331,12 +262,8 @@ private struct DiagnosticsBody: View {
             "状态：\(linkText) · 通道：\(diagnostics.channelSummary.isEmpty ? "无" : diagnostics.channelSummary)",
             "统计：发送 \(diagnostics.stats.sent) · 接收 \(diagnostics.stats.received) · 超时 \(diagnostics.stats.timeouts) · 异常 \(diagnostics.stats.badFrames)",
             "",
+            "--- 事件日志 ---",
         ]
-        if let probe = diagnostics.pidProbeReport {
-            lines.append(probe)
-            lines.append("")
-        }
-        lines.append("--- 事件日志 ---")
         lines.append(contentsOf: diagnostics.notes.prefix(60).reversed().map {
             "\(Self.timeFormatter.string(from: $0.time))  \($0.text)"
         })

@@ -20,13 +20,13 @@ struct SettingsSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 26) {
                     group("读数") {
-                        SettingRow(title: "温度补偿", subtitle: "豆温读数整体加上这个数，用来校准探头") {
+                        SettingRow(title: "温度补偿", subtitle: "豆温偏移校准") {
                             offsetStepper
                         }
                     }
 
                     group("曲线") {
-                        SettingRow(title: "显示目标温度", subtitle: "没有选择目标曲线时，在曲线上叠加机器设定的目标温度虚线") {
+                        SettingRow(title: "显示目标温度", subtitle: "无曲线时显示机器目标温") {
                             Toggle("", isOn: $settings.showsTargetLine)
                                 .labelsHidden()
                                 .tint(Theme.fg)
@@ -35,7 +35,7 @@ struct SettingsSheet: View {
 
                     #if os(iOS)
                     group("实时活动") {
-                        SettingRow(title: "灵动岛与锁屏实时活动", subtitle: "烘豆时实时展示豆温、微曲线与发展率；一爆后自动切换发展率，断连时红点提醒") {
+                        SettingRow(title: "灵动岛与锁屏", subtitle: "锁屏展示豆温、微曲线与 DTR") {
                             Toggle("", isOn: $settings.liveActivityEnabled)
                                 .labelsHidden()
                                 .tint(Theme.fg)
@@ -47,15 +47,8 @@ struct SettingsSheet: View {
                     autoDropSection
                     hubSection
 
-                    group("控制") {
-                        Text("启动、停止、投豆、排豆和火力、风力的调节都是直接发给烘豆机的指令，每一条都会记进「应用日志」。蓝牙断开后机器可能仍在加热，请在机器面板上确认。")
-                            .font(Theme.text(13))
-                            .foregroundStyle(Theme.fg2)
-                            .padding(.vertical, 8)
-                    }
-
                     group("连接") {
-                        SettingRow(title: "自动重连", subtitle: "启动时和意外断开时，自动连接上一次的烘豆机") {
+                        SettingRow(title: "自动重连", subtitle: "打开或断连时自动重连") {
                             Toggle("", isOn: $settings.autoReconnect)
                                 .labelsHidden()
                                 .tint(Theme.fg)
@@ -65,7 +58,7 @@ struct SettingsSheet: View {
                             isPresented = false
                             openDiagnostics()
                         } label: {
-                            SettingRow(title: "应用日志", subtitle: "事件记录、蓝牙通讯与日志导出") {
+                            SettingRow(title: "应用日志", subtitle: "操作记录与蓝牙日志") {
                                 Image(systemName: "chevron.right")
                                     .font(.system(size: 12, weight: .medium))
                                     .foregroundStyle(Theme.fg3)
@@ -93,7 +86,7 @@ struct SettingsSheet: View {
     private var autoWindSection: some View {
         DisclosureSection("风力预设与自动风力") {
             VStack(alignment: .leading, spacing: 0) {
-                SettingRow(title: "启动/投豆预设初始风力", subtitle: "点启动或投豆时自动切到此风速，烘豆中可自由上下调节（不锁下限）") {
+                SettingRow(title: "启动/投豆初始风力", subtitle: "启动或投豆时自动切到此风速") {
                     Toggle("", isOn: $settings.startWindEnabled)
                         .labelsHidden()
                         .tint(Theme.fg)
@@ -105,7 +98,7 @@ struct SettingsSheet: View {
                     }
                 }
                 Hairline()
-                SettingRow(title: "到温自动切风", subtitle: "豆温达到触发点后切到目标风力；手动调风后本锅暂停自动切风") {
+                SettingRow(title: "到温自动切风", subtitle: "到温切风，手调后本锅暂停") {
                     Toggle("", isOn: $settings.autoWindEnabled)
                         .labelsHidden()
                         .tint(Theme.fg)
@@ -129,18 +122,18 @@ struct SettingsSheet: View {
     private var autoDropSection: some View {
         DisclosureSection("自动排豆") {
             VStack(alignment: .leading, spacing: 0) {
-                SettingRow(title: "启用自动排豆", subtitle: "达到触发豆温或触发时间时自动发送排豆指令（每锅一次）") {
+                SettingRow(title: "启用自动排豆", subtitle: "到温或到时自动排豆") {
                     Toggle("", isOn: $settings.autoDropEnabled)
                         .labelsHidden()
                         .tint(Theme.fg)
                 }
                 if settings.autoDropEnabled {
                     Hairline()
-                    SettingRow(title: "触发豆温", subtitle: "设为 0 表示不按温度触发") {
+                    SettingRow(title: "触发豆温", subtitle: "0 为关闭") {
                         doubleStepper($settings.autoDropTemp, step: 1, range: 0...250, format: "%.0f ℃")
                     }
                     Hairline()
-                    SettingRow(title: "触发时间", subtitle: "设为 00:00 表示不按时间触发") {
+                    SettingRow(title: "触发时间", subtitle: "00:00 为关闭") {
                         intStepper($settings.autoDropSeconds, step: 30, range: 0...1800) { value in
                             value == 0 ? "关闭" : Format.clock(value)
                         }
@@ -153,9 +146,9 @@ struct SettingsSheet: View {
     // MARK: - AI 数据联动（Cloudflare Hub）
 
     private var hubSection: some View {
-        DisclosureSection("AI 数据联动（Cloudflare Hub）") {
+        DisclosureSection("Cloudflare Hub 同步") {
             VStack(alignment: .leading, spacing: 10) {
-                Caption(text: "把烘豆记录同步到你部署在 Cloudflare Workers 的 Coffee Hub，Gemini 网页端/App 通过 MCP 即可直接读取分析。")
+                Caption(text: "同步记录到自建 Coffee Hub，供 AI 读取分析。")
                 HStack {
                     Text("Hub 地址")
                         .font(Theme.text(13))
@@ -183,7 +176,7 @@ struct SettingsSheet: View {
                 }
                 .padding(.vertical, 6)
                 Hairline()
-                SettingRow(title: "烘完自动同步", subtitle: "标记出豆或计时清零时自动上传") {
+                SettingRow(title: "烘完自动同步", subtitle: "每锅结束后自动上传") {
                     Toggle("", isOn: $settings.hubAutoSync)
                         .labelsHidden()
                         .tint(Theme.fg)
@@ -286,19 +279,16 @@ struct SettingsSheet: View {
     // MARK: - 关于
 
     private var about: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             Text("关于")
                 .font(Theme.text(12))
                 .foregroundStyle(Theme.fg3)
             Text("烘豆 \(versionString)")
                 .font(Theme.text(14, .medium))
                 .foregroundStyle(Theme.fg)
-            Text("用于 E-Meter 烘豆机的伴侣 app。通过低功耗蓝牙读取温度、计时、火力和风力，把它们画成曲线并记录下来；可以导入 Artisan 曲线，让烘豆机按曲线跟随。")
-                .font(Theme.text(13))
-                .foregroundStyle(Theme.fg2)
-            Text("启动、停止、投豆、排豆和火力、风力的调节，用的是与官方 app 一致的指令。")
-                .font(Theme.text(13))
-                .foregroundStyle(Theme.fg)
+            Text("E-Meter 烘豆机伴侣。断开蓝牙不会自动停火，异常请以机身为准。")
+                .font(Theme.text(12))
+                .foregroundStyle(Theme.fg3)
         }
     }
 
@@ -313,7 +303,7 @@ struct SettingsSheet: View {
             VStack(alignment: .leading, spacing: 10) {
                 switch updater.state {
                 case .idle:
-                    Caption(text: "自动对接 GitHub Releases 检查 macOS 最新版，支持一键下载替换并重启。")
+                    Caption(text: "检查并一键更新 macOS 新版。")
                 case .checking:
                     HStack(spacing: 8) {
                         ProgressView().scaleEffect(0.65).frame(width: 14, height: 14)
@@ -382,7 +372,7 @@ struct SettingsSheet: View {
                     }
                 }
                 if central.isRecording, updater.availableRelease != nil {
-                    Caption(text: "正在烘焙记录中，请等本锅出豆后再执行重启更新。")
+                    Caption(text: "烘焙中暂不可重启更新。")
                 }
             }
             .padding(.top, 6)

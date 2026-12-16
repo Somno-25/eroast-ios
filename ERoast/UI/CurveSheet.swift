@@ -28,9 +28,9 @@ struct CurveSheet: View {
         VStack(spacing: 0) {
             SheetHeader(title: "目标曲线") { isPresented = false }
             ScrollView {
-                VStack(alignment: .leading, spacing: 26) {
+                VStack(alignment: .leading, spacing: 20) {
                     curveSection
-                    Text("曲线是一串每秒的目标豆温。选中后回到烘焙页点「投豆」：计时清零，app 打开机器的 PID，并按烘豆机的计时每秒写入一次目标温度；走完整条曲线会自动关闭 PID。")
+                    Text("选中曲线后，在烘焙页点「投豆」即可自动开启 PID 跟随。")
                         .font(Theme.text(12))
                         .foregroundStyle(Theme.fg3)
                         .fixedSize(horizontal: false, vertical: true)
@@ -148,7 +148,7 @@ struct CurveSheet: View {
                 .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.fill))
             }
             if curves.curves.isEmpty {
-                Text("还没有曲线。导入一份 Artisan 的 .alog 文件，或者烘完一锅后用它的记录生成。")
+                Text("暂无曲线，可新建、导入 .alog 或从记录生成。")
                     .font(Theme.text(13))
                     .foregroundStyle(Theme.fg3)
                     .fixedSize(horizontal: false, vertical: true)
@@ -201,7 +201,7 @@ struct CurveSheet: View {
                     .foregroundStyle(Theme.fg2)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Text("点「导入」后在「文件」里找到 .alog 就能导入；也可以在「文件」里长按 .alog，选「共享 → 烘豆」，或者把它拷贝到「我的 iPhone → 烘豆」文件夹，app 会自动导入。")
+            Text("支持从「文件」选择、共享菜单或放入「我的 iPhone → 烘豆」导入。")
                 .font(Theme.text(12))
                 .foregroundStyle(Theme.fg3)
                 .fixedSize(horizontal: false, vertical: true)

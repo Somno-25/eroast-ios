@@ -1,5 +1,37 @@
 import Foundation
 
+/// 一套可复用的机器 PID 参数预设（如出厂默认、100g 浅烘、150g 中深烘）。
+struct PIDPreset: Codable, Equatable, Identifiable {
+    var id: UUID
+    var name: String
+    var pidCycle: Int
+    var paramP: Int
+    var paramI: Int
+    var paramD: Int
+
+    init(id: UUID = UUID(), name: String, pidCycle: Int = 1000, paramP: Int, paramI: Int, paramD: Int) {
+        self.id = id
+        self.name = name
+        self.pidCycle = pidCycle
+        self.paramP = paramP
+        self.paramI = paramI
+        self.paramD = paramD
+    }
+
+    static let factoryDefault = PIDPreset(
+        id: UUID(uuidString: "00000000-0000-0000-0000-000000000001")!,
+        name: "出厂默认",
+        pidCycle: 1000,
+        paramP: 6,
+        paramI: 1,
+        paramD: 8
+    )
+
+    var summary: String {
+        "\(paramP)/\(paramI)/\(paramD)"
+    }
+}
+
 /// 用户可调的设置，改动后立即写入本地。
 @MainActor
 final class AppSettings: ObservableObject {
@@ -21,7 +53,7 @@ final class AppSettings: ObservableObject {
         static let hubToken = "hubToken"
         static let hubAutoSync = "hubAutoSync"
         static let liveActivityEnabled = "liveActivityEnabled"
-        static let windThermalProfile = "windThermalProfile"
+        static let pidPresets = "pidPresets"
     }
 
     /** 豆温整体偏移（℃），用来校准探头 */
@@ -91,14 +123,11 @@ final class AppSettings: ObservableObject {
         didSet { defaults.set(liveActivityEnabled, forKey: Key.liveActivityEnabled) }
     }
 
-    /** 在线 PID 校准测得的实机风力-火力热敏档案（供后续智能自动风力与风火前馈复用） */
-    @Published var windThermalProfile: WindThermalProfile? {
+    /** 用户保存的自定义 PID 参数预设（不同豆量/烘度快速切换） */
+    @Published var pidPresets: [PIDPreset] {
         didSet {
-            if let profile = windThermalProfile,
-               let data = try? JSONEncoder().encode(profile) {
-                defaults.set(data, forKey: Key.windThermalProfile)
-            } else {
-                defaults.removeObject(forKey: Key.windThermalProfile)
+            if let data = try? JSONEncoder().encode(pidPresets) {
+                defaults.set(data, forKey: Key.pidPresets)
             }
         }
     }
@@ -152,11 +181,11 @@ final class AppSettings: ObservableObject {
         }
         hubAutoSync = defaults.object(forKey: Key.hubAutoSync) as? Bool ?? true
         liveActivityEnabled = defaults.object(forKey: Key.liveActivityEnabled) as? Bool ?? true
-        if let data = defaults.data(forKey: Key.windThermalProfile),
-           let decoded = try? JSONDecoder().decode(WindThermalProfile.self, from: data) {
-            windThermalProfile = decoded
+        if let data = defaults.data(forKey: Key.pidPresets),
+           let decoded = try? JSONDecoder().decode([PIDPreset].self, from: data) {
+            pidPresets = decoded
         } else {
-            windThermalProfile = nil
+            pidPresets = []
         }
     }
 }

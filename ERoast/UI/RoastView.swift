@@ -342,21 +342,21 @@ struct RoastView: View {
                 CapsuleButton("投豆", style: central.isRecording ? .secondary : .primary, enabled: isReady, tint: sending("投豆") ? Theme.accent : nil) {
                     triggerCharge()
                 }
-                .confirmationDialog("正在烘焙记录中，重新投豆将清零计时并开启新一锅。", isPresented: $confirmReCharge, titleVisibility: .visible) {
+                .confirmationDialog("重新投豆并开始新一锅？", isPresented: $confirmReCharge, titleVisibility: .visible) {
                     Button("重新投豆", role: .destructive) { central.charge() }
                     Button("取消", role: .cancel) {}
                 }
                 CapsuleButton("排豆", style: central.isRecording ? .primary : .secondary, enabled: isReady, tint: sending("排豆") ? Theme.accent : nil) {
                     triggerDrop()
                 }
-                .confirmationDialog("确认立即排豆？机器将打开排豆口并标记出豆。", isPresented: $confirmDrop, titleVisibility: .visible) {
+                .confirmationDialog("确认立即排豆？", isPresented: $confirmDrop, titleVisibility: .visible) {
                     Button("确认排豆", role: .destructive) { central.dropBeans() }
                     Button("取消", role: .cancel) {}
                 }
                 CapsuleButton("停止", style: .danger, enabled: isReady, tint: sending("停止") ? Theme.accent : nil) {
                     triggerStop()
                 }
-                .confirmationDialog("确认停止烘焙？将关闭火力并结束本锅记录。", isPresented: $confirmStop, titleVisibility: .visible) {
+                .confirmationDialog("确认停止烘焙？", isPresented: $confirmStop, titleVisibility: .visible) {
                     Button("确认停止", role: .destructive) { central.stopRoasting() }
                     Button("取消", role: .cancel) {}
                 }
@@ -524,10 +524,10 @@ struct RoastView: View {
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(Theme.red)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("蓝牙连接已断开")
+                    Text("蓝牙已断开")
                         .font(Theme.text(12, .semibold))
                         .foregroundStyle(Theme.red)
-                    Text("机器仍按机身运行，5 分钟内重连自动续接本锅")
+                    Text("5 分钟内重连可续接本锅")
                         .font(Theme.text(11))
                         .foregroundStyle(Theme.fg2)
                         .fixedSize(horizontal: false, vertical: true)
@@ -793,7 +793,7 @@ struct RoastView: View {
             Text(central.isScanning ? "正在搜索烘豆机…" : "还没有连接烘豆机")
                 .font(Theme.text(14, .medium))
                 .foregroundStyle(Theme.fg)
-            Text("连接后这里显示实时温度曲线；离线也可先准备目标曲线")
+            Text("连接后显示实时曲线")
                 .font(Theme.text(13))
                 .foregroundStyle(Theme.fg3)
                 .multilineTextAlignment(.center)
@@ -882,21 +882,21 @@ struct RoastView: View {
                 CapsuleButton("投豆", style: central.isRecording ? .secondary : .primary, tint: sending("投豆") ? Theme.accent : nil) {
                     triggerCharge()
                 }
-                .confirmationDialog("正在烘焙记录中，重新投豆将清零计时并开启新一锅。", isPresented: $confirmReCharge, titleVisibility: .visible) {
+                .confirmationDialog("重新投豆并开始新一锅？", isPresented: $confirmReCharge, titleVisibility: .visible) {
                     Button("重新投豆", role: .destructive) { central.charge() }
                     Button("取消", role: .cancel) {}
                 }
                 CapsuleButton("排豆", style: central.isRecording ? .primary : .secondary, tint: sending("排豆") ? Theme.accent : nil) {
                     triggerDrop()
                 }
-                .confirmationDialog("确认立即排豆？机器将打开排豆口并标记出豆。", isPresented: $confirmDrop, titleVisibility: .visible) {
+                .confirmationDialog("确认立即排豆？", isPresented: $confirmDrop, titleVisibility: .visible) {
                     Button("确认排豆", role: .destructive) { central.dropBeans() }
                     Button("取消", role: .cancel) {}
                 }
                 CapsuleButton("停止", style: .danger, tint: sending("停止") ? Theme.accent : nil) {
                     triggerStop()
                 }
-                .confirmationDialog("确认停止烘焙？将关闭火力并结束本锅记录。", isPresented: $confirmStop, titleVisibility: .visible) {
+                .confirmationDialog("确认停止烘焙？", isPresented: $confirmStop, titleVisibility: .visible) {
                     Button("确认停止", role: .destructive) { central.stopRoasting() }
                     Button("取消", role: .cancel) {}
                 }

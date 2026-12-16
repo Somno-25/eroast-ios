@@ -119,4 +119,51 @@ final class RoastRecordTests: XCTestCase {
         XCTAssertNil(rec.firstCrack)
         XCTAssertNil(rec.developmentPercent)
     }
+
+    func testTrackingMetricsEvaluatesManualTightLaggingAndOvershoot() throws {
+        // 1. 纯手动烘焙（无有效目标温）返回 nil
+        let manual = RoastRecord(
+            startedAt: Date(timeIntervalSince1970: 1_700_000_000),
+            deviceName: "E-Meter",
+            samples: (0...60).map { RoastSample(second: $0, beanTemp: 100 + Double($0), targetTemp: nil) }
+        )
+        XCTAssertNil(manual.trackingMetrics)
+
+        // 2. 紧贴目标线（±0.5℃）→ 无需调整
+        let tight = RoastRecord(
+            startedAt: Date(timeIntervalSince1970: 1_700_000_000),
+            deviceName: "E-Meter",
+            samples: (0...60).map { RoastSample(second: $0, beanTemp: 120 + Double($0), targetTemp: 120.4 + Double($0)) }
+        )
+        let tightM = try XCTUnwrap(tight.trackingMetrics)
+        XCTAssertLessThan(tightM.mae, 1.0)
+        XCTAssertTrue(tightM.advice.contains("无需调 PID"))
+
+        // 3. 持续落后 3.5℃ → 按实机比例带方向建议调小 P
+        let lagging = RoastRecord(
+            startedAt: Date(timeIntervalSince1970: 1_700_000_000),
+            deviceName: "E-Meter",
+            samples: (0...60).map { RoastSample(second: $0, beanTemp: 116.5 + Double($0), targetTemp: 120 + Double($0)) }
+        )
+        let lagM = try XCTUnwrap(lagging.trackingMetrics)
+        XCTAssertEqual(lagM.meanBias, -3.5, accuracy: 0.01)
+        XCTAssertTrue(lagM.advice.contains("调小 P"))
+
+        // 4. 出现 +4.5℃ 超调 → 按实机比例带方向建议调大 P 或增大 D
+        let overshoot = RoastRecord(
+            startedAt: Date(timeIntervalSince1970: 1_700_000_000),
+            deviceName: "E-Meter",
+            samples: (0...60).map { RoastSample(second: $0, beanTemp: 124.5 + Double($0), targetTemp: 120 + Double($0)) }
+        )
+        let overM = try XCTUnwrap(overshoot.trackingMetrics)
+        XCTAssertEqual(overM.maxOvershoot, 4.5, accuracy: 0.01)
+        XCTAssertTrue(overM.advice.contains("调大 P"))
+    }
+
+    func testPIDPresetCodableRoundTrip() throws {
+        let preset = PIDPreset(name: "100g 浅烘", pidCycle: 1000, paramP: 5, paramI: 1, paramD: 10)
+        let data = try JSONEncoder().encode([preset])
+        let decoded = try JSONDecoder().decode([PIDPreset].self, from: data)
+        XCTAssertEqual(decoded, [preset])
+    }
 }

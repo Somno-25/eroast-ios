@@ -192,4 +192,47 @@ struct RoastRecord: Codable, Equatable, Identifiable {
             devRoRMax: devMax
         )
     }
+
+    /// 真实带豆锅次的 PID 跟线质量统计（仅在存在有效目标温度序列时计算，基于 E-Meter230 实机比例带 P / 积分时间 I / 微分 D 方向给出保守建议）
+    struct TrackingMetrics: Equatable {
+        /// 平均绝对偏差 MAE（℃）
+        var mae: Double
+        /// 平均偏置（实测豆温 − 目标温度，负值表示落后目标线）
+        var meanBias: Double
+        /// 最大正超调（℃）
+        var maxOvershoot: Double
+        /// 结合实机 PID 参数方向的一句话诊断建议
+        var advice: String
+    }
+
+    var trackingMetrics: TrackingMetrics? {
+        let endSec = dropEvent?.second ?? durationSeconds
+        let pairs: [(bt: Double, target: Double)] = samples.compactMap { sample in
+            guard sample.second >= 15, sample.second <= endSec,
+                  let target = sample.targetTemp, target >= 40, target.isFinite,
+                  sample.beanTemp.isFinite else { return nil }
+            return (sample.beanTemp, target)
+        }
+        guard pairs.count >= 15 else { return nil }
+
+        let count = Double(pairs.count)
+        let mae = pairs.reduce(0.0) { $0 + abs($1.bt - $1.target) } / count
+        let meanBias = pairs.reduce(0.0) { $0 + ($1.bt - $1.target) } / count
+        let maxOvershoot = pairs.reduce(0.0) { max($0, $1.bt - $1.target) }
+
+        let advice: String
+        if mae <= 1.5 && maxOvershoot <= 2.0 {
+            advice = "跟线很稳，无需调 PID"
+        } else if maxOvershoot > 3.0 {
+            advice = "超调偏大，可调大 P 或 D"
+        } else if meanBias < -2.0 {
+            advice = "偏低于目标，可调小 P 或 I"
+        } else if meanBias > 2.0 {
+            advice = "偏高于目标，可调大 P 或 I"
+        } else {
+            advice = "跟线基本平稳"
+        }
+
+        return TrackingMetrics(mae: mae, meanBias: meanBias, maxOvershoot: maxOvershoot, advice: advice)
+    }
 }

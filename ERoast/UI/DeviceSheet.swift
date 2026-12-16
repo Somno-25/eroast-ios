@@ -5,13 +5,15 @@ import SwiftUI
 /// - 未连接：搜索状态卡 + 常用烘豆机一键回连 + 附近设备（含信号强度）。
 struct DeviceSheet: View {
     @EnvironmentObject var central: ERoastCentral
+    @EnvironmentObject var settings: AppSettings
     @Binding var isPresented: Bool
 
     @State private var machineParams = MachineParams(from: nil)
     @State private var paramsLoaded = false
     @State private var refreshingParams = false
     @State private var paramsMessage: String?
-    @State private var showPIDTuner = false
+    @State private var showSavePresetAlert = false
+    @State private var newPresetName = ""
 
     private var isReady: Bool {
         if case .ready = central.link { return true }
@@ -36,7 +38,7 @@ struct DeviceSheet: View {
                         deviceListSection
                     }
 
-                    Text("蓝牙断开或关闭 App 不会让烘豆机自动停火，异常情况请以机身面板为准。")
+                    Text("断连或退出不会自动停火，请以机身为准。")
                         .font(Theme.text(11))
                         .foregroundStyle(Theme.fg3)
                         .fixedSize(horizontal: false, vertical: true)
@@ -59,9 +61,25 @@ struct DeviceSheet: View {
                 paramsMessage = "已从烘豆机读回最新参数"
             }
         }
-        .sheet(isPresented: $showPIDTuner) {
-            PIDTunerSheet(isPresented: $showPIDTuner)
-                .erSheetChrome()
+        .alert("保存当前 PID 为预设", isPresented: $showSavePresetAlert) {
+            TextField("例如：100g 浅烘 / 150g 中深烘", text: $newPresetName)
+            Button("保存") {
+                let cleaned = newPresetName.trimmingCharacters(in: .whitespacesAndNewlines)
+                let label = cleaned.isEmpty ? "预设 \(machineParams.paramP)/\(machineParams.paramI)/\(machineParams.paramD)" : cleaned
+                let preset = PIDPreset(
+                    name: label,
+                    pidCycle: machineParams.pidCycle,
+                    paramP: machineParams.paramP,
+                    paramI: machineParams.paramI,
+                    paramD: machineParams.paramD
+                )
+                settings.pidPresets.append(preset)
+                newPresetName = ""
+                paramsMessage = "已保存预设「\(label)」"
+            }
+            Button("取消", role: .cancel) { newPresetName = "" }
+        } message: {
+            Text("将保存 P=\(machineParams.paramP) · I=\(machineParams.paramI) · D=\(machineParams.paramD) · 周期 \(machineParams.pidCycle)ms，方便按豆量一键切换。")
         }
     }
 
@@ -187,31 +205,31 @@ struct DeviceSheet: View {
         VStack(alignment: .leading, spacing: 10) {
             SectionTitle(title: "机器参数（PID 与保护）")
             VStack(alignment: .leading, spacing: 0) {
-                SettingRow(title: "PID 比例 P", subtitle: "寄存器 R21（默认 6）") {
+                SettingRow(title: "比例 P", subtitle: "越小越猛 · 默认 6") {
                     intStepper($machineParams.paramP, step: 1, range: 0...100) { "\($0)" }
                 }
                 Hairline()
-                SettingRow(title: "PID 积分 I", subtitle: "寄存器 R22（默认 1）") {
+                SettingRow(title: "积分 I", subtitle: "越小越快 · 默认 1") {
                     intStepper($machineParams.paramI, step: 1, range: 0...100) { "\($0)" }
                 }
                 Hairline()
-                SettingRow(title: "PID 微分 D", subtitle: "寄存器 R23（默认 8）") {
+                SettingRow(title: "微分 D", subtitle: "越大越稳 · 默认 8") {
                     intStepper($machineParams.paramD, step: 1, range: 0...100) { "\($0)" }
                 }
                 Hairline()
-                SettingRow(title: "PID 周期", subtitle: "寄存器 R20（默认 1000 ms）") {
+                SettingRow(title: "PID 周期", subtitle: "默认 1000 ms") {
                     intStepper($machineParams.pidCycle, step: 100, range: 100...10000) { "\($0) ms" }
                 }
                 Hairline()
-                SettingRow(title: "风力延迟", subtitle: "寄存器 R24（0–100%，越大风速变化越慢）") {
+                SettingRow(title: "风力延迟", subtitle: "越大变化越缓") {
                     doubleStepper($machineParams.windDelay, step: 5, range: 0...100, format: "%.0f %%")
                 }
                 Hairline()
-                SettingRow(title: "最低风力（安全下限）", subtitle: "寄存器 R28（加热保护下限，默认 45 %）") {
+                SettingRow(title: "最低风力", subtitle: "加热保护下限 · 默认 45%") {
                     doubleStepper($machineParams.minWindPower, step: 5, range: 0...100, format: "%.0f %%")
                 }
                 Hairline()
-                SettingRow(title: "热端功率上限", subtitle: "寄存器 R29（默认 100 %，需较新固件）") {
+                SettingRow(title: "功率上限", subtitle: "默认 100%") {
                     doubleStepper($machineParams.hotPowerLimit, step: 5, range: 0...100, format: "%.0f %%")
                 }
                 HStack(spacing: 10) {
@@ -234,10 +252,8 @@ struct DeviceSheet: View {
                     }
                 }
                 .padding(.top, 12)
-                CapsuleButton("在线自动校准 PID…", enabled: isReady && !central.isRecording) {
-                    showPIDTuner = true
-                }
-                .padding(.top, 8)
+                pidPresetsStrip
+                    .padding(.top, 10)
                 if let feedback = central.controlFeedback, feedback.text.hasPrefix("写入机器参数") {
                     HStack(spacing: 6) {
                         switch feedback.state {
@@ -269,6 +285,71 @@ struct DeviceSheet: View {
                     .fill(Theme.fill.opacity(0.55))
             )
         }
+    }
+
+    private var pidPresetsStrip: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("PID 参数预设")
+                    .font(Theme.text(11, .medium))
+                    .foregroundStyle(Theme.fg3)
+                Spacer()
+                Button("+ 存为预设") {
+                    newPresetName = ""
+                    showSavePresetAlert = true
+                }
+                .font(Theme.text(11, .medium))
+                .foregroundStyle(Theme.accent)
+                .buttonStyle(.plain)
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    presetChip(PIDPreset.factoryDefault, removable: false)
+                    ForEach(settings.pidPresets) { preset in
+                        presetChip(preset, removable: true)
+                    }
+                }
+            }
+        }
+    }
+
+    private func presetChip(_ preset: PIDPreset, removable: Bool) -> some View {
+        let isMatch = machineParams.paramP == preset.paramP
+            && machineParams.paramI == preset.paramI
+            && machineParams.paramD == preset.paramD
+            && machineParams.pidCycle == preset.pidCycle
+        return HStack(spacing: 4) {
+            Button {
+                machineParams.pidCycle = preset.pidCycle
+                machineParams.paramP = preset.paramP
+                machineParams.paramI = preset.paramI
+                machineParams.paramD = preset.paramD
+                paramsMessage = "已载入预设「\(preset.name)」（\(preset.summary)），点「写入烘豆机」生效"
+            } label: {
+                Text("\(preset.name) \(preset.summary)")
+                    .font(Theme.number(11, isMatch ? .semibold : .medium))
+                    .foregroundStyle(isMatch ? Theme.accent : Theme.fg2)
+            }
+            .buttonStyle(.plain)
+            if removable {
+                Button {
+                    settings.pidPresets.removeAll { $0.id == preset.id }
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 8, weight: .bold))
+                        .foregroundStyle(Theme.fg3)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("删除预设 \(preset.name)")
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(
+            Capsule()
+                .fill(isMatch ? Theme.accent.opacity(0.12) : Theme.panel)
+                .overlay(Capsule().stroke(isMatch ? Theme.accent.opacity(0.4) : Theme.line, lineWidth: 0.5))
+        )
     }
 
     private func doubleStepper(_ binding: Binding<Double>, step: Double, range: ClosedRange<Double>, format: String) -> some View {

@@ -159,7 +159,7 @@ struct RecordsView: View {
             Text("还没有记录")
                 .font(Theme.text(14, .medium))
                 .foregroundStyle(Theme.fg)
-            Text("连上烘豆机后，计时一开始走就会自动记录；\n计时清零或标记出豆后自动保存，点进去可补充豆名和重量。")
+            Text("烘焙开始后自动记录，出豆或停机自动保存。")
                 .font(Theme.text(13))
                 .foregroundStyle(Theme.fg3)
                 .multilineTextAlignment(.center)
@@ -632,6 +632,19 @@ struct RoastDetailView: View {
                 Hairline()
                 DataRow(label: "平均升温率", value: String(format: "%.1f ℃/min", ror))
             }
+            if let tracking = record.trackingMetrics {
+                Hairline()
+                VStack(alignment: .leading, spacing: 3) {
+                    DataRow(
+                        label: "跟线表现",
+                        value: String(format: "均差 %.1f℃ · 偏置 %+.1f℃ · 超调 %.1f℃", tracking.mae, tracking.meanBias, tracking.maxOvershoot)
+                    )
+                    Text(tracking.advice)
+                        .font(Theme.text(11))
+                        .foregroundStyle(tracking.mae <= 1.5 && tracking.maxOvershoot <= 2.0 ? Theme.fg3 : Theme.accent)
+                        .padding(.bottom, 6)
+                }
+            }
             if let loss = record.weightLossPercent {
                 Hairline()
                 DataRow(label: "失重率", value: String(format: "%.1f %%", loss))
@@ -639,7 +652,7 @@ struct RoastDetailView: View {
             Hairline()
             DataRow(label: "设备", value: record.deviceName.isEmpty ? "--" : record.deviceName)
             if !record.finished {
-                Caption(text: "这锅的记录没有正常结束（app 在记录途中被关闭或断开）。")
+                Caption(text: "记录未正常结束（中途断开或退出）。")
                     .padding(.top, 8)
             }
         }
