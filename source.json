@@ -12,12 +12,21 @@
       "localizedDescription": "通过低功耗蓝牙读取 E-Meter 烘豆机的温度、计时、火力和风力，实时画成曲线，自动记录每一锅并可标记脱水、一爆、二爆与出豆，导出 Artisan .alog；支持导入 Artisan 曲线跟随、目标 RoR 接管与直控火风。",
       "iconURL": "https://raw.githubusercontent.com/Somno-25/eroast-ios/source/icon.png",
       "tintColor": "8C5A2B",
-      "version": "0.9.10",
-      "versionDate": "2026-12-16T03:37:10Z",
-      "versionDescription": "更新：「设置 → 应用日志」新增 4 步低温固件 PID 公式自动探测工具（约 50 秒，结束后自动停火并还原原参数，一键复制探测报告用于精确标定固件公式）；升级在线 PID 校准为风火全自动接管与自适应 PI 预热，解决空锅高风卡在 134℃ 的问题并持久化风力热敏档案。",
-      "downloadURL": "https://github.com/Somno-25/eroast-ios/releases/download/v0.9.10/ERoast-v0.9.10-unsigned.ipa",
-      "size": 1927758,
+      "version": "0.9.11",
+      "versionDate": "2026-12-16T08:13:06Z",
+      "versionDescription": "更新：移除冗余的空锅 PID 自动校准与临时探测代码；在「设备 → 机器参数」补齐实机验证的 P/I/D 真实调节方向标注与多套 PID 预设（内置出厂默认 6/1/8，支持自定义保存切换）；在「记录详情」新增跟线表现统计（均差 / 偏置 / 超调）；全面精简设置、设备、曲线、烘焙与记录页的界面提示文案。",
+      "downloadURL": "https://github.com/Somno-25/eroast-ios/releases/download/v0.9.11/ERoast-v0.9.11-unsigned.ipa",
+      "size": 1790877,
       "versions": [
+        {
+          "version": "0.9.11",
+          "buildVersion": "107",
+          "date": "2026-12-16T08:13:06Z",
+          "minOSVersion": "17.0",
+          "localizedDescription": "更新：移除冗余的空锅 PID 自动校准与临时探测代码；在「设备 → 机器参数」补齐实机验证的 P/I/D 真实调节方向标注与多套 PID 预设（内置出厂默认 6/1/8，支持自定义保存切换）；在「记录详情」新增跟线表现统计（均差 / 偏置 / 超调）；全面精简设置、设备、曲线、烘焙与记录页的界面提示文案。",
+          "downloadURL": "https://github.com/Somno-25/eroast-ios/releases/download/v0.9.11/ERoast-v0.9.11-unsigned.ipa",
+          "size": 1790877
+        },
         {
           "version": "0.9.10",
           "buildVersion": "106",
@@ -62,15 +71,6 @@
           "localizedDescription": "更新：精简「设备」页：移除与主页重复的 4 格实时机况和冗余折叠层，已连接时直接展示设备主卡与可调节的机器参数（PID 与保护）",
           "downloadURL": "https://github.com/Somno-25/eroast-ios/releases/download/v0.9.6/ERoast-v0.9.6-unsigned.ipa",
           "size": 1459635
-        },
-        {
-          "version": "0.9.5",
-          "buildVersion": "101",
-          "date": "2026-12-15T16:16:55Z",
-          "minOSVersion": "17.0",
-          "localizedDescription": "更新：将机器参数（PID P/I/D/周期、风力延迟、R28 最低风力保护与 R29 热端功率上限）从设置页整体迁入「设备」页，所有硬件状态与寄存器调节集中在一处",
-          "downloadURL": "https://github.com/Somno-25/eroast-ios/releases/download/v0.9.5/ERoast-v0.9.5-unsigned.ipa",
-          "size": 1471763
         }
       ]
     }
