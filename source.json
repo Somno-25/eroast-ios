@@ -12,12 +12,21 @@
       "localizedDescription": "通过低功耗蓝牙读取 E-Meter 烘豆机的温度、计时、火力和风力，实时画成曲线，自动记录每一锅并可标记脱水、一爆、二爆与出豆，导出 Artisan .alog；支持导入 Artisan 曲线跟随、目标 RoR 接管与直控火风。",
       "iconURL": "https://raw.githubusercontent.com/Somno-25/eroast-ios/source/icon.png",
       "tintColor": "8C5A2B",
-      "version": "0.9.12",
-      "versionDate": "2026-12-22T13:53:26Z",
-      "versionDescription": "更新：曲线编辑器点选节点不再误改曲线，保存时会询问是否设为目标曲线；烘焙中蓝牙断开会明确提示机器可能仍在加热，并保留（置灰）控制按钮；排豆菜单新增「仅标记出豆并结束记录（不发指令）」；修复烘焙页数据栏和一爆提示出现时的布局跳动。",
-      "downloadURL": "https://github.com/Somno-25/eroast-ios/releases/download/v0.9.12/ERoast-v0.9.12-unsigned.ipa",
-      "size": 1673181,
+      "version": "0.9.13",
+      "versionDate": "2026-12-22T22:42:24Z",
+      "versionDescription": "更新：支持拉取 brew-guide 生豆库存并绑定记录；支持按绑定生豆筛选多条曲线；确认生/熟豆重后再上传 Coffee Hub",
+      "downloadURL": "https://github.com/Somno-25/eroast-ios/releases/download/v0.9.13/ERoast-v0.9.13-unsigned.ipa",
+      "size": 1703012,
       "versions": [
+        {
+          "version": "0.9.13",
+          "buildVersion": "109",
+          "date": "2026-12-22T22:42:24Z",
+          "minOSVersion": "17.0",
+          "localizedDescription": "更新：支持拉取 brew-guide 生豆库存并绑定记录；支持按绑定生豆筛选多条曲线；确认生/熟豆重后再上传 Coffee Hub",
+          "downloadURL": "https://github.com/Somno-25/eroast-ios/releases/download/v0.9.13/ERoast-v0.9.13-unsigned.ipa",
+          "size": 1703012
+        },
         {
           "version": "0.9.12",
           "buildVersion": "108",
@@ -62,15 +71,6 @@
           "localizedDescription": "更新：修复 iOS 26 确认弹窗位置（按钮级锚定，不再遮挡顶部豆温）；补齐烘后复盘闭环（iPhone 记录搜索、复盘事件补标/微调实时重算 DTR、曲线库与历史锅次叠加对照）；主图与 RoR/火风小图联动查点（含 RoR 与 ΔT）；宽屏烘豆切页顶栏迷你实时豆温胶囊、macOS `⌘,` 设置快捷键、缩略图降采样与全程平均升温率修正。",
           "downloadURL": "https://github.com/Somno-25/eroast-ios/releases/download/v0.9.8/ERoast-v0.9.8-unsigned.ipa",
           "size": 1724955
-        },
-        {
-          "version": "0.9.7",
-          "buildVersion": "103",
-          "date": "2026-12-15T22:24:08Z",
-          "minOSVersion": "17.0",
-          "localizedDescription": "更新：五视角全面加固与体验升级：烘焙中停止/排豆/二次投豆防误触确认、主屏新增目标温/温差 ΔT 与一爆后大号 DTR、断连 4s 延迟提示与红警保留最后读数、自动风力/排豆主屏状态徽章与失败重试、iPhone 离线曲线库入口与取消目标曲线、修复 RoastLanes O(N²) 渲染卡死与曲线编辑器窄窗黑屏/拖拽写盘抖动、MacUpdater 原子备份回滚与 Hub Token 迁入 Keychain。",
-          "downloadURL": "https://github.com/Somno-25/eroast-ios/releases/download/v0.9.7/ERoast-v0.9.7-unsigned.ipa",
-          "size": 1656268
         }
       ]
     }
