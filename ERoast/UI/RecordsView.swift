@@ -858,10 +858,10 @@ struct RoastDetailView: View {
             HStack(spacing: 10) {
                 CapsuleButton("抽点编辑成曲线", style: .primary, enabled: record.samples.count >= 2) {
                     OrientationManager.shared.openCurveEditor(session: .from(record: record), onSaved: { saved in
-                        if ERoastCentral.shared.followState == .active {
-                            curveMessage = "已保存曲线「\(saved.name)」（正在跟随当前曲线，未自动切换）。"
+                        if ERoastCentral.shared.selectedCurve?.id == saved.id {
+                            curveMessage = "已保存并设为当前目标曲线「\(saved.name)」。"
                         } else {
-                            curveMessage = "已保存并选为当前目标曲线「\(saved.name)」。"
+                            curveMessage = "已保存曲线「\(saved.name)」，当前目标曲线没有改变。"
                         }
                     })
                 }

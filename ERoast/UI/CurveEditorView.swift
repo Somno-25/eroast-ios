@@ -116,7 +116,7 @@ struct CurveEditorView: View {
     @State private var points: [RoastCurve.ControlPoint]
     @State private var interpolation: RoastCurve.Interpolation
     @State private var selectedID: UUID?
-    @State private var draggingID: UUID?
+    @State private var activeDrag: ActiveDrag?
     @State private var undoStack: [[RoastCurve.ControlPoint]] = []
     @State private var hasChanges = false
 
@@ -134,6 +134,7 @@ struct CurveEditorView: View {
 
     @State private var confirmDiscard = false
     @State private var confirmSaveCopy = false
+    @State private var confirmSetAsTarget = false
     @State private var toastMessage: String?
     @State private var snapshot: EditorSnapshot
 
@@ -154,6 +155,18 @@ struct CurveEditorView: View {
             let metrics = CurveEditorEngine.metrics(controlPoints: sorted, temperatures: temps, ror: ror)
             return EditorSnapshot(sortedPoints: sorted, sampledTemps: temps, predictedRoR: ror, metrics: metrics)
         }
+    }
+
+    /// 正在进行的一次按住节点的手势
+    private struct ActiveDrag {
+        /// 用按下的位置区分不同手势：系统中途取消手势时不会回调 onEnded，下一次按下要能识别出是新手势
+        let startLocation: CGPoint
+        var node: CurveEditorEngine.NodeDrag
+        /// 按下时的坐标比例，拖动途中坐标轴自动伸缩也不会反过来推着节点跑
+        let secondsPerPoint: Double
+        let degreesPerPoint: Double
+        /// 第一次真正改动时才记一条撤销，只点选不产生空撤销
+        var didRecordUndo = false
     }
 
     private enum RailTab {
@@ -421,6 +434,7 @@ struct CurveEditorView: View {
             .buttonStyle(.plain)
             .disabled(undoStack.isEmpty)
             .keyboardShortcut("z", modifiers: .command)
+            .accessibilityLabel("撤销")
 
             Button {
                 commitAndDismissKeyboard()
@@ -452,6 +466,8 @@ struct CurveEditorView: View {
                 commitAndDismissKeyboard()
                 if isEditingActiveFollowCurve() {
                     confirmSaveCopy = true
+                } else if needsTargetChoice() {
+                    confirmSetAsTarget = true
                 } else {
                     commitSave(asCopy: false)
                 }
@@ -466,6 +482,13 @@ struct CurveEditorView: View {
             .buttonStyle(PressFeedback())
             .fixedSize()
             .keyboardShortcut("s", modifiers: .command)
+            .confirmationDialog("保存「\(displayName)」", isPresented: $confirmSetAsTarget, titleVisibility: .visible) {
+                Button("仅保存") { commitSave(asCopy: false) }
+                Button("保存并设为目标曲线") { commitSave(asCopy: false, setAsTarget: true) }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text(targetChoiceMessage)
+            }
         }
         .padding(.horizontal, 14)
         .frame(height: isCompactHeight ? 40 : 46)
@@ -727,12 +750,12 @@ struct CurveEditorView: View {
                                 DragGesture(minimumDistance: 0)
                                     .onChanged { value in
                                         if focusedField != nil { commitAndDismissKeyboard() }
-                                        handleDrag(location: value.location, plotRect: plotRect, proxy: proxy)
+                                        handleDrag(value, proxy: proxy)
                                     }
-                                    .onEnded { _ in
-                                        if draggingID != nil {
-                                            draggingID = nil
-                                        }
+                                    .onEnded { value in
+                                        // 松手位置可能比最后一次 onChanged 更远，补上最后一段
+                                        if activeDrag != nil { handleDrag(value, proxy: proxy) }
+                                        activeDrag = nil
                                     }
                             )
                             .simultaneousGesture(
@@ -748,49 +771,71 @@ struct CurveEditorView: View {
         }
     }
 
-    private func handleDrag(location: CGPoint, plotRect: CGRect, proxy: ChartProxy) {
-        let sorted = sortedPoints
-        if draggingID == nil {
-            var nearestID: UUID?
-            var bestDist = CGFloat(34)
-            for pt in sorted {
-                if let pos = proxy.position(for: (x: Double(pt.second), y: pt.temperature)) {
-                    let dist = hypot(pos.x - location.x, pos.y - location.y)
-                    if dist < bestDist {
-                        bestDist = dist
-                        nearestID = pt.id
-                    }
-                }
-            }
-            guard let hitID = nearestID else { return }
-            selectedID = hitID
-            draggingID = hitID
-            pushUndo()
+    /// 按下时选中 34 pt 内最近的节点；移动超过阈值才拖动，且只按相对位移移动。
+    private func handleDrag(_ value: DragGesture.Value, proxy: ChartProxy) {
+        if activeDrag?.startLocation != value.startLocation {
+            activeDrag = beginDrag(at: value.startLocation, proxy: proxy)
         }
+        guard var drag = activeDrag else { return }
+        let target = drag.node.update(dx: Double(value.translation.width),
+                                      dy: Double(value.translation.height),
+                                      secondsPerPoint: drag.secondsPerPoint,
+                                      degreesPerPoint: drag.degreesPerPoint)
+        activeDrag = drag
+        guard let target else { return }
 
-        guard let activeID = draggingID,
-              let sortedIdx = sorted.firstIndex(where: { $0.id == activeID }),
-              let raw: (Double, Double) = proxy.value(at: location) else { return }
+        let sorted = sortedPoints
+        guard let sortedIdx = sorted.firstIndex(where: { $0.id == drag.node.nodeID }),
+              let idx = points.firstIndex(where: { $0.id == drag.node.nodeID }) else { return }
 
-        let snappedTemp = CurveEditorEngine.clampEditorTemp((raw.1 * 2).rounded() / 2)
-        var snappedSec = sorted[sortedIdx].second
+        var nextSecond = sorted[sortedIdx].second
         if sortedIdx > 0 {
             let minSec = sorted[sortedIdx - 1].second + CurveEditorEngine.minNodeGapSeconds
             let maxSec = sortedIdx < sorted.count - 1
                 ? sorted[sortedIdx + 1].second - CurveEditorEngine.minNodeGapSeconds
                 : CurveEditorEngine.maxDurationSeconds
-            let rounded = Int((raw.0 / 5.0).rounded()) * 5
-            snappedSec = min(maxSec, max(minSec, rounded))
+            nextSecond = min(maxSec, max(minSec, target.second))
         }
+        guard points[idx].second != nextSecond
+                || abs(points[idx].temperature - target.temperature) >= 0.05 else { return }
 
-        if let idx = points.firstIndex(where: { $0.id == activeID }) {
-            guard points[idx].second != snappedSec || abs(points[idx].temperature - snappedTemp) >= 0.05 else { return }
-            points[idx].second = snappedSec
-            points[idx].temperature = snappedTemp
-            hasChanges = true
-            refreshSnapshot()
-            syncNodeInputFields()
+        if !drag.didRecordUndo {
+            pushUndo()
+            drag.didRecordUndo = true
+            activeDrag = drag
         }
+        points[idx].second = nextSecond
+        points[idx].temperature = target.temperature
+        hasChanges = true
+        refreshSnapshot()
+        syncNodeInputFields()
+    }
+
+    private func beginDrag(at location: CGPoint, proxy: ChartProxy) -> ActiveDrag? {
+        var nearest: RoastCurve.ControlPoint?
+        var bestDist = CGFloat(34)
+        for pt in sortedPoints {
+            if let pos = proxy.position(for: (x: Double(pt.second), y: pt.temperature)) {
+                let dist = hypot(pos.x - location.x, pos.y - location.y)
+                if dist < bestDist {
+                    bestDist = dist
+                    nearest = pt
+                }
+            }
+        }
+        guard let nearest else { return nil }
+        selectedID = nearest.id
+
+        let size = proxy.plotSize
+        guard size.width > 0, size.height > 0 else { return nil }
+        return ActiveDrag(
+            startLocation: location,
+            node: CurveEditorEngine.NodeDrag(nodeID: nearest.id,
+                                             startSecond: nearest.second,
+                                             startTemperature: nearest.temperature),
+            secondsPerPoint: Double(xMax) / Double(size.width),
+            degreesPerPoint: (yMax - yMin) / Double(size.height)
+        )
     }
 
     private func handleDoubleTap(location: CGPoint, plotRect: CGRect, proxy: ChartProxy) {
@@ -1552,11 +1597,32 @@ struct CurveEditorView: View {
         )
     }
 
-    private func commitSave(asCopy: Bool) {
+    private var displayName: String {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "自定义曲线" : trimmed
+    }
+
+    /// 目标曲线决定下一次投豆跟随什么，保存别的曲线时要让用户自己选要不要换。
+    /// 正在跟随时不提供切换；编辑的就是当前目标时直接保存。
+    private func needsTargetChoice() -> Bool {
+        let central = ERoastCentral.shared
+        guard central.followState != .active else { return false }
+        return session.editingCurveID == nil || central.selectedCurve?.id != session.editingCurveID
+    }
+
+    private var targetChoiceMessage: String {
+        guard let current = ERoastCentral.shared.selectedCurve else {
+            return "设为目标后，下一次投豆会自动打开 PID 并跟随它。"
+        }
+        return "当前目标是「\(current.name)」。设为目标后，下一次投豆会改为跟随这条曲线。"
+    }
+
+    private func commitSave(asCopy: Bool, setAsTarget: Bool = false) {
         let built = buildCurrentCurve(asCopy: asCopy)
         curves.upsert(built)
         let central = ERoastCentral.shared
-        if !asCopy, central.followState != .active {
+        // 编辑的就是当前目标时要换成改过的版本，否则仍会按旧数据跟随
+        if !asCopy, central.followState != .active, setAsTarget || central.selectedCurve?.id == built.id {
             central.selectedCurve = built
         }
         onSaved?(built)

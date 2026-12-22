@@ -36,6 +36,56 @@ enum CurveEditorEngine {
         var hasStallRisk: Bool { !stallRanges.isEmpty }
     }
 
+    // MARK: - 节点拖动
+
+    /// 画布上一次按住节点的手势。按下只选中；手指移动超过 `activationDistance` 才开始拖动，
+    /// 之后按相对位移移动节点，因此手指没有正好按在节点上时，节点也不会跳到手指位置。
+    struct NodeDrag {
+        /// 小于这个距离（pt）只算点按
+        static let activationDistance: Double = 6
+
+        let nodeID: UUID
+        let startSecond: Int
+        let startTemperature: Double
+        /// 沿起手方向的阈值位移，从后续位移里扣掉，避免越过阈值时突然跳一下。
+        /// 只扣阈值长度：甩得快时第一个事件就远超阈值，多出的部分不能被吞掉
+        private var activation: (dx: Double, dy: Double)?
+
+        init(nodeID: UUID, startSecond: Int, startTemperature: Double) {
+            self.nodeID = nodeID
+            self.startSecond = startSecond
+            self.startTemperature = startTemperature
+        }
+
+        /// 返回节点应到的秒数（5 秒一档）和温度（0.5 ℃ 一档）；还只是点按时返回 nil。
+        /// 某个方向的位移不足半档时，该方向保持原值，横拖不会顺带改掉温度。
+        /// - Parameters:
+        ///   - dx: 手指横向位移（pt，向右为正）
+        ///   - dy: 手指纵向位移（pt，向下为正）
+        mutating func update(dx: Double, dy: Double,
+                             secondsPerPoint: Double,
+                             degreesPerPoint: Double) -> (second: Int, temperature: Double)? {
+            if activation == nil {
+                let distance = (dx * dx + dy * dy).squareRoot()
+                guard distance >= Self.activationDistance else { return nil }
+                let scale = Self.activationDistance / distance
+                activation = (dx * scale, dy * scale)
+            }
+            guard let activation else { return nil }
+            let deltaSeconds = (dx - activation.dx) * secondsPerPoint
+            let deltaTemp = -(dy - activation.dy) * degreesPerPoint
+            guard deltaSeconds.isFinite, deltaTemp.isFinite else { return nil }
+
+            let second = abs(deltaSeconds) < 2.5
+                ? startSecond
+                : Int(((Double(startSecond) + deltaSeconds) / 5).rounded()) * 5
+            let temperature = abs(deltaTemp) < 0.25
+                ? startTemperature
+                : ((startTemperature + deltaTemp) * 2).rounded() / 2
+            return (second, CurveEditorEngine.clampEditorTemp(temperature))
+        }
+    }
+
     // MARK: - 起点模板（基于 E-Meter230 冷机实测标定，而非外部滚筒/探针温区）
 
     enum Template: String, CaseIterable, Identifiable {

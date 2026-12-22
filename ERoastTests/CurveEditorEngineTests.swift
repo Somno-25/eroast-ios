@@ -169,6 +169,47 @@ final class CurveEditorEngineTests: XCTestCase {
         XCTAssertEqual(stretched[3].second, CurveEditorEngine.maxDurationSeconds)
     }
 
+    // MARK: - 节点拖动
+
+    func testNodeDragTapNearNodeDoesNotMoveIt() {
+        var drag = CurveEditorEngine.NodeDrag(nodeID: UUID(), startSecond: 485, startTemperature: 221.6)
+        XCTAssertNil(drag.update(dx: 0, dy: 0, secondsPerPoint: 1.7, degreesPerPoint: 1.6))
+        XCTAssertNil(drag.update(dx: 3, dy: -4, secondsPerPoint: 1.7, degreesPerPoint: 1.6))
+    }
+
+    func testNodeDragStartsWithoutJumpAndMovesByRelativeOffset() throws {
+        var drag = CurveEditorEngine.NodeDrag(nodeID: UUID(), startSecond: 485, startTemperature: 221.6)
+        // 刚到阈值：节点保持原位
+        let first = try XCTUnwrap(drag.update(dx: 0, dy: -6, secondsPerPoint: 1.7, degreesPerPoint: 1.6))
+        XCTAssertEqual(first.second, 485)
+        XCTAssertEqual(first.temperature, 221.6, accuracy: 0.001)
+        // 再上移 5 pt = 升 8 ℃，对齐到 0.5 ℃；时间不变
+        let next = try XCTUnwrap(drag.update(dx: 0, dy: -11, secondsPerPoint: 1.7, degreesPerPoint: 1.6))
+        XCTAssertEqual(next.second, 485)
+        XCTAssertEqual(next.temperature, 229.5, accuracy: 0.001)
+        // 拖动开始后，回到阈值以内仍继续生效，可以拖回原位
+        let back = try XCTUnwrap(drag.update(dx: 0, dy: -6, secondsPerPoint: 1.7, degreesPerPoint: 1.6))
+        XCTAssertEqual(back.temperature, 221.6, accuracy: 0.001)
+    }
+
+    func testNodeDragFastFirstEventIsNotSwallowed() throws {
+        // 甩得很快时，第一个事件就可能远超阈值：只扣掉阈值那一段，其余位移照样生效
+        var drag = CurveEditorEngine.NodeDrag(nodeID: UUID(), startSecond: 485, startTemperature: 220)
+        let moved = try XCTUnwrap(drag.update(dx: 0, dy: 31, secondsPerPoint: 1.7, degreesPerPoint: 1.6))
+        XCTAssertEqual(moved.second, 485)
+        XCTAssertEqual(moved.temperature, 180, accuracy: 0.001)
+    }
+
+    func testNodeDragHorizontalKeepsTemperatureAndClampsRange() throws {
+        var drag = CurveEditorEngine.NodeDrag(nodeID: UUID(), startSecond: 100, startTemperature: 221.6)
+        _ = drag.update(dx: 10, dy: 0, secondsPerPoint: 2, degreesPerPoint: 1.6)
+        let moved = try XCTUnwrap(drag.update(dx: 16, dy: 0.1, secondsPerPoint: 2, degreesPerPoint: 1.6))
+        XCTAssertEqual(moved.second, 120)
+        XCTAssertEqual(moved.temperature, 221.6, accuracy: 0.001)
+        let high = try XCTUnwrap(drag.update(dx: 10, dy: -500, secondsPerPoint: 2, degreesPerPoint: 1.6))
+        XCTAssertEqual(high.temperature, CurveEditorEngine.editorMaxTemperature)
+    }
+
     func testNormalizedPreservesEarlierMarkerLabelOnSameSecondCollision() {
         let points: [RoastCurve.ControlPoint] = [
             .init(second: 0, temperature: 150),
