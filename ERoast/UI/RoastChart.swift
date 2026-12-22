@@ -210,7 +210,7 @@ struct RoastChart: View {
                 }
             }
         }
-        .frame(minHeight: height ?? 180, idealHeight: height, maxHeight: height ?? .infinity)
+        .frame(minHeight: height ?? 120, idealHeight: height, maxHeight: height ?? .infinity)
         .overlay(alignment: .topLeading) {
             if let sample = selectedSample {
                 scrubBadge(sample)

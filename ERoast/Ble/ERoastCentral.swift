@@ -338,6 +338,17 @@ final class ERoastCentral: NSObject, ObservableObject {
             followCurveID = selectedCurve?.id
             followState = .active
         }
+        if screen == .disconnected {
+            lastDisconnectedTelemetry = telemetry
+            registers.removeAll()
+            telemetry = nil
+            ror = nil
+            link = .idle
+            _ = recording.handleLinkLost()
+            syncRecordingPublished()
+            followState = .interrupted("连接断开，已停止跟随。烘豆机上的 PID 可能仍然开着，请在机器面板上确认。")
+            return
+        }
         demoTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))

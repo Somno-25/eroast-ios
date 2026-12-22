@@ -26,7 +26,8 @@ struct RoastView: View {
     /// 主温度图与下方 RoR/火风小图共享的联动查点秒数
     @State private var scrubbedSecond: Double?
 
-    private static let quickEvents: [RoastEventKind] = [.drying, .firstCrack, .firstCrackEnd, .secondCrack, .drop]
+    /// 只放可以再点一次取消的阶段标记。「出豆」会立即结束本锅记录，由「排豆」落点，不放在这里
+    private static let quickEvents: [RoastEventKind] = [.drying, .firstCrack, .firstCrackEnd, .secondCrack]
 
     private var isReady: Bool {
         if case .ready = central.link { return true }
@@ -62,6 +63,14 @@ struct RoastView: View {
         guard let bt = displayTelemetry?.beanTemp, let target = activeTargetTemp else { return nil }
         return bt - target
     }
+
+    /// 烘焙途中断连：读数、控制按钮都留在原位置灰，不让界面塌掉
+    private var isDisconnectedMidRoast: Bool {
+        !isReady && central.lastDisconnectedTelemetry != nil
+    }
+
+    /// 烘焙中（含途中断连）突出「排豆」、弱化「投豆」
+    private var isMidRoast: Bool { central.isRecording || isDisconnectedMidRoast }
 
     /// 断开后保留已画的曲线，这一锅已经自动存进「记录」
     private var hasChart: Bool {
@@ -140,7 +149,7 @@ struct RoastView: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if isReady && hasChart {
+            if (isReady || isDisconnectedMidRoast) && hasChart {
                 controlBar
             }
         }
@@ -339,19 +348,18 @@ struct RoastView: View {
                 CapsuleButton("启动", enabled: isReady, tint: sending("启动烘焙") ? Theme.accent : nil) {
                     central.startRoasting()
                 }
-                CapsuleButton("投豆", style: central.isRecording ? .secondary : .primary, enabled: isReady, tint: sending("投豆") ? Theme.accent : nil) {
+                CapsuleButton("投豆", style: isMidRoast ? .secondary : .primary, enabled: isReady, tint: sending("投豆") ? Theme.accent : nil) {
                     triggerCharge()
                 }
                 .confirmationDialog("重新投豆并开始新一锅？", isPresented: $confirmReCharge, titleVisibility: .visible) {
                     Button("重新投豆", role: .destructive) { central.charge() }
                     Button("取消", role: .cancel) {}
                 }
-                CapsuleButton("排豆", style: central.isRecording ? .primary : .secondary, enabled: isReady, tint: sending("排豆") ? Theme.accent : nil) {
+                CapsuleButton("排豆", style: isMidRoast ? .primary : .secondary, enabled: isReady, tint: sending("排豆") ? Theme.accent : nil) {
                     triggerDrop()
                 }
                 .confirmationDialog("确认立即排豆？", isPresented: $confirmDrop, titleVisibility: .visible) {
-                    Button("确认排豆", role: .destructive) { central.dropBeans() }
-                    Button("取消", role: .cancel) {}
+                    dropDialogActions
                 }
                 CapsuleButton("停止", style: .danger, enabled: isReady, tint: sending("停止") ? Theme.accent : nil) {
                     triggerStop()
@@ -475,15 +483,14 @@ struct RoastView: View {
 
     @ViewBuilder
     private var liveMetricsStrip: some View {
-        let hasTarget = activeTargetTemp != nil
-        let hasDTR = record.firstCrack != nil && record.developmentPercent != nil
-        if hasTarget || hasDTR {
+        // 有曲线区时始终占位：目标温和 DTR 出现或消失时，下面的图表和按钮不跟着移动
+        if hasChart {
             HStack(spacing: 10) {
-                if let target = activeTargetTemp {
-                    HStack(spacing: 5) {
-                        Text(central.rorTakeoverActive ? "接管目标" : "目标")
-                            .font(Theme.text(11))
-                            .foregroundStyle(Theme.fg3)
+                HStack(spacing: 5) {
+                    Text(central.rorTakeoverActive ? "接管目标" : "目标")
+                        .font(Theme.text(11))
+                        .foregroundStyle(Theme.fg3)
+                    if let target = activeTargetTemp {
                         Text("\(Format.temp(target))℃")
                             .font(Theme.number(12, .semibold))
                             .foregroundStyle(Theme.fg)
@@ -493,11 +500,15 @@ struct RoastView: View {
                                 .font(Theme.number(11, .semibold))
                                 .foregroundStyle(isWideDelta ? Theme.red : Theme.fg2)
                         }
+                    } else {
+                        Text("--")
+                            .font(Theme.number(12, .medium))
+                            .foregroundStyle(Theme.fg3)
                     }
                 }
                 Spacer(minLength: 4)
-                if let dtr = record.developmentPercent, let dev = record.developmentSeconds {
-                    HStack(spacing: 5) {
+                HStack(spacing: 5) {
+                    if let dtr = record.developmentPercent, let dev = record.developmentSeconds {
                         Text("DTR")
                             .font(Theme.text(11, .medium))
                             .foregroundStyle(Theme.accent)
@@ -507,9 +518,17 @@ struct RoastView: View {
                         Text("· \(Format.clock(dev))")
                             .font(Theme.number(12, .medium))
                             .foregroundStyle(Theme.fg2)
+                    } else {
+                        Text("DTR")
+                            .font(Theme.text(11))
+                            .foregroundStyle(Theme.fg3)
+                        Text("--")
+                            .font(Theme.number(12, .medium))
+                            .foregroundStyle(Theme.fg3)
                     }
                 }
             }
+            .frame(height: 18)
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
             .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.fill.opacity(0.65)))
@@ -518,18 +537,20 @@ struct RoastView: View {
 
     @ViewBuilder
     private var disconnectBanner: some View {
-        if !isReady, central.lastDisconnectedTelemetry != nil {
+        if isDisconnectedMidRoast, let last = central.lastDisconnectedTelemetry {
+            let wasHeating = (last.firePower ?? 0) > 0 || last.pidEnabled == true
             HStack(alignment: .center, spacing: 10) {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(Theme.red)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("蓝牙已断开")
-                        .font(Theme.text(12, .semibold))
+                    Text(wasHeating ? "蓝牙已断开，机器可能仍在加热" : "蓝牙已断开")
+                        .font(Theme.text(13, .semibold))
                         .foregroundStyle(Theme.red)
-                    Text("5 分钟内重连可续接本锅")
-                        .font(Theme.text(11))
-                        .foregroundStyle(Theme.fg2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(wasHeating ? "请到机身确认或停火。5 分钟内重连可续接本锅" : "请以机身状态为准。5 分钟内重连可续接本锅")
+                        .font(Theme.text(12))
+                        .foregroundStyle(Theme.fg)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 6)
@@ -650,6 +671,9 @@ struct RoastView: View {
     private var followBanner: some View {
         switch central.followState {
         case .idle, .active:
+            EmptyView()
+        case .interrupted where isDisconnectedMidRoast:
+            // 断连横幅已经说明要去机身确认；重连后再显示这条，提醒 PID 可能还开着
             EmptyView()
         case .finished:
             banner("曲线已走完，已关闭 PID", symbol: "checkmark.circle") {
@@ -817,12 +841,22 @@ struct RoastView: View {
         .background(RoundedRectangle(cornerRadius: Theme.corner, style: .continuous).fill(Theme.fill.opacity(0.5)))
     }
 
-    // MARK: - 固定 5 列事件栏（Stitch 轻白卡 + 纯黑激活态）
+    /// 「仅标记出豆」给在机身上手动排豆的情况用：不发指令，但会结束本锅记录，所以放在确认弹窗里
+    @ViewBuilder
+    private var dropDialogActions: some View {
+        Button("确认排豆", role: .destructive) { central.dropBeans() }
+        if central.canMarkEvents {
+            Button("仅标记出豆并结束记录（不发指令）") { central.markEvent(.drop) }
+        }
+        Button("取消", role: .cancel) {}
+    }
+
+    // MARK: - 固定 4 列事件栏（Stitch 轻白卡 + 纯黑激活态）
 
     private var record: RoastRecord { central.liveRecord }
 
     private var recordingBar: some View {
-        VStack(alignment: .center, spacing: 8) {
+        VStack(alignment: .center, spacing: 6) {
             HStack(spacing: 6) {
                 ForEach(Self.quickEvents) { kind in
                     eventChip(kind)
@@ -857,18 +891,22 @@ struct RoastView: View {
         .opacity(central.canMarkEvents ? 1 : 0.45)
     }
 
-    @ViewBuilder
+    /// 固定占一行高：标记一爆后文字出现时，上面那排标签不会被顶走
     private var developmentLine: some View {
-        if let firstCrack = record.firstCrack {
-            HStack(spacing: 10) {
+        HStack(spacing: 10) {
+            if let firstCrack = record.firstCrack {
                 Text("一爆 \(Format.clock(firstCrack.second)) · \(Format.temp(firstCrack.beanTemp))℃")
-                if let fcEnd = record.event(.firstCrackEnd) {
-                    Text("一爆末 \(Format.clock(fcEnd.second))")
-                }
             }
-            .font(Theme.number(11))
-            .foregroundStyle(Theme.fg2)
+            if let drop = record.dropEvent {
+                Text("出豆 \(Format.clock(drop.second)) · \(Format.temp(drop.beanTemp))℃")
+            } else if let fcEnd = record.event(.firstCrackEnd) {
+                Text("一爆末 \(Format.clock(fcEnd.second))")
+            }
         }
+        .font(Theme.number(11))
+        .foregroundStyle(Theme.fg2)
+        .lineLimit(1)
+        .frame(height: 14)
     }
 
     // MARK: - 底部控制坞（Stitch 四胶囊 + 双白卡胶囊火风条）
@@ -879,19 +917,18 @@ struct RoastView: View {
                 CapsuleButton("启动", tint: sending("启动烘焙") ? Theme.accent : nil) {
                     central.startRoasting()
                 }
-                CapsuleButton("投豆", style: central.isRecording ? .secondary : .primary, tint: sending("投豆") ? Theme.accent : nil) {
+                CapsuleButton("投豆", style: isMidRoast ? .secondary : .primary, tint: sending("投豆") ? Theme.accent : nil) {
                     triggerCharge()
                 }
                 .confirmationDialog("重新投豆并开始新一锅？", isPresented: $confirmReCharge, titleVisibility: .visible) {
                     Button("重新投豆", role: .destructive) { central.charge() }
                     Button("取消", role: .cancel) {}
                 }
-                CapsuleButton("排豆", style: central.isRecording ? .primary : .secondary, tint: sending("排豆") ? Theme.accent : nil) {
+                CapsuleButton("排豆", style: isMidRoast ? .primary : .secondary, tint: sending("排豆") ? Theme.accent : nil) {
                     triggerDrop()
                 }
                 .confirmationDialog("确认立即排豆？", isPresented: $confirmDrop, titleVisibility: .visible) {
-                    Button("确认排豆", role: .destructive) { central.dropBeans() }
-                    Button("取消", role: .cancel) {}
+                    dropDialogActions
                 }
                 CapsuleButton("停止", style: .danger, tint: sending("停止") ? Theme.accent : nil) {
                     triggerStop()
@@ -901,11 +938,16 @@ struct RoastView: View {
                     Button("取消", role: .cancel) {}
                 }
             }
-            HStack(alignment: .top, spacing: 20) {
-                powerControl("火力", address: RegisterMap.Address.firePower, stepTenths: 50)
-                powerControl("风力", address: RegisterMap.Address.windPower, stepTenths: 10)
+            .disabled(!isReady)
+            .opacity(isReady ? 1 : 0.4)
+            // 断连时火力、风力没有读数可显示，收起这两行，把高度让给断连横幅
+            if isReady {
+                HStack(alignment: .top, spacing: 20) {
+                    powerControl("火力", address: RegisterMap.Address.firePower, stepTenths: 50)
+                    powerControl("风力", address: RegisterMap.Address.windPower, stepTenths: 10)
+                }
+                feedbackLine
             }
-            feedbackLine
         }
         .erKeyboardDoneToolbar(visible: focusedPowerAddress != nil) {
             commitFocusedPower()

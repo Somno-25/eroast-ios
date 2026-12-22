@@ -6,6 +6,7 @@ enum Demo {
     enum Screen: String, CaseIterable {
         case roast        // 烘焙页，记录到一半
         case following    // 烘焙页，正在跟随曲线
+        case disconnected // 烘焙页，跟随途中蓝牙断开
         case empty        // 烘焙页，没有连接
         case settings
         case curves

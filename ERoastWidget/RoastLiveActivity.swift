@@ -194,7 +194,7 @@ private struct ExpandedRoastBody: View {
                 .fill(Color.white.opacity(0.1))
                 .frame(height: 0.5)
             HStack {
-                Text("5 分钟内重连将自动续接本锅曲线")
+                Text("机器可能仍在加热，请到机身确认")
                     .font(.system(size: 11))
                     .foregroundStyle(LivePalette.fg2)
                     .lineLimit(1)
@@ -333,7 +333,7 @@ private struct LockScreenRoastView: View {
                     .font(.system(size: 13, weight: .medium).monospacedDigit())
                     .foregroundStyle(LivePalette.fg3)
             }
-            Text("最后豆温 \(LiveFormat.temp(state.beanTemp))℃ · 已自动暂存本锅采样。靠近机器或轻点回到 App 检查连接。")
+            Text("最后豆温 \(LiveFormat.temp(state.beanTemp))℃ · 机器可能仍在加热，请到机身确认。5 分钟内重连可续接本锅。")
                 .font(.system(size: 12))
                 .foregroundStyle(LivePalette.fg2)
                 .fixedSize(horizontal: false, vertical: true)
