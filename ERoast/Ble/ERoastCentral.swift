@@ -738,8 +738,9 @@ final class ERoastCentral: NSObject, ObservableObject {
             existing: roasts.item(with: snapshot.recordID)
         )
         roasts.upsert(record)
-        // 一锅结束时，如果配置了 Cloudflare Hub 且开启自动同步，则在后台上传一份（成功后再标记已同步，失败可重试）
+        // 仅在开启自动同步且已确认生/熟豆重与有效烘焙时长（≥4min）时才后台上传，避免误触/测试污染云端
         if finished,
+           record.isReadyForHubUpload,
            hubSyncedRecordID != record.id,
            hubSyncingRecordID != record.id,
            settings.hubAutoSync,

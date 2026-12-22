@@ -18,6 +18,23 @@ struct CurveSheet: View {
     @State private var importError: String?
     @State private var pullingCloud = false
     @State private var cloudMessage: String?
+    @State private var selectedGreenBeanFilter: String? = nil
+
+    private var boundGreenBeans: [(id: String, name: String)] {
+        var seen = Set<String>()
+        var result: [(id: String, name: String)] = []
+        for c in curves.curves {
+            guard let gid = c.greenBeanId, !gid.isEmpty, !seen.contains(gid) else { continue }
+            seen.insert(gid)
+            result.append((gid, c.beanName.isEmpty ? gid : c.beanName))
+        }
+        return result
+    }
+
+    private var visibleCurves: [RoastCurve] {
+        guard let gid = selectedGreenBeanFilter else { return curves.curves }
+        return curves.curves.filter { $0.greenBeanId == gid }
+    }
 
     /// 当前这一锅够长的话，可以拿它生成曲线
     private var canMakeFromRecord: Bool {
@@ -147,13 +164,36 @@ struct CurveSheet: View {
                 .padding(12)
                 .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.fill))
             }
+            if !boundGreenBeans.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        Button("全部") { selectedGreenBeanFilter = nil }
+                            .font(Theme.text(12, .medium))
+                            .foregroundStyle(selectedGreenBeanFilter == nil ? Theme.bg : Theme.fg2)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Capsule().fill(selectedGreenBeanFilter == nil ? Theme.fg : Theme.fill))
+                            .buttonStyle(.plain)
+                        ForEach(boundGreenBeans, id: \.id) { item in
+                            let on = selectedGreenBeanFilter == item.id
+                            Button(item.name) { selectedGreenBeanFilter = on ? nil : item.id }
+                                .font(Theme.text(12, .medium))
+                                .foregroundStyle(on ? Theme.bg : Theme.fg2)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(Capsule().fill(on ? Theme.fg : Theme.fill))
+                                .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
             if curves.curves.isEmpty {
                 Text("暂无曲线，可新建、导入 .alog 或从记录生成。")
                     .font(Theme.text(13))
                     .foregroundStyle(Theme.fg3)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            ForEach(curves.curves) { curve in
+            ForEach(visibleCurves) { curve in
                 curveRow(curve)
             }
             HStack(spacing: 10) {

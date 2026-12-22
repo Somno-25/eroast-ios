@@ -263,6 +263,8 @@ struct RoastDetailView: View {
     @State private var syncMessage: String?
     @State private var isSyncing = false
     @State private var copiedForGemini = false
+    @State private var greenBeans: [HubSync.HubGreenBean] = []
+    @State private var loadingGreenBeans = false
     @State private var weightInText = ""
     @State private var weightOutText = ""
     @State private var isDeleted = false
@@ -664,6 +666,60 @@ struct RoastDetailView: View {
         VStack(alignment: .leading, spacing: 0) {
             SectionTitle(title: "信息")
                 .padding(.bottom, 4)
+            fieldRow("来源生豆") {
+                HStack(spacing: 8) {
+                    if !greenBeans.isEmpty {
+                        Menu {
+                            ForEach(greenBeans) { gb in
+                                Button(gb.name) {
+                                    update {
+                                        $0.greenBeanId = gb.id
+                                        $0.greenBeanName = gb.name
+                                        if $0.beanName.isEmpty { $0.beanName = gb.name }
+                                    }
+                                }
+                            }
+                            if record.greenBeanId != nil {
+                                Divider()
+                                Button("清除绑定", role: .destructive) {
+                                    update {
+                                        $0.greenBeanId = nil
+                                        $0.greenBeanName = nil
+                                    }
+                                }
+                            }
+                        } label: {
+                            Text(record.greenBeanName?.isEmpty == false ? record.greenBeanName! : "选择生豆")
+                                .font(Theme.text(13))
+                                .foregroundStyle(record.greenBeanId != nil ? Theme.fg : Theme.fg3)
+                                .lineLimit(1)
+                        }
+                    } else {
+                        Text(record.greenBeanName?.isEmpty == false ? record.greenBeanName! : "未绑定")
+                            .font(Theme.text(13))
+                            .foregroundStyle(Theme.fg3)
+                            .lineLimit(1)
+                    }
+                    Button(loadingGreenBeans ? "…" : "拉取") {
+                        loadingGreenBeans = true
+                        let url = settings.hubURL
+                        let token = settings.hubToken
+                        Task {
+                            do {
+                                greenBeans = try await HubSync.fetchGreenBeans(baseURL: url, token: token)
+                            } catch {
+                                syncMessage = error.localizedDescription
+                            }
+                            loadingGreenBeans = false
+                        }
+                    }
+                    .font(Theme.text(12, .medium))
+                    .foregroundStyle(Theme.accent)
+                    .buttonStyle(.plain)
+                    .disabled(loadingGreenBeans || settings.hubURL.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            }
+            Hairline()
             fieldRow("豆名") {
                 TextField("未命名", text: beanName)
                     .multilineTextAlignment(.trailing)
@@ -774,7 +830,12 @@ struct RoastDetailView: View {
                     }
                 }
                 if hasHub {
-                    CapsuleButton(isSyncing ? "同步中…" : "同步到云端 Hub", style: .primary, enabled: !isSyncing) {
+                    let canUpload = record.weightInGrams != nil && record.weightOutGrams != nil
+                    CapsuleButton(isSyncing ? "上传中…" : "确认并上传 Hub", style: .primary, enabled: !isSyncing) {
+                        guard canUpload else {
+                            syncMessage = "请先填写生豆重量与熟豆重量（并选择来源生豆）后再上传。"
+                            return
+                        }
                         isSyncing = true
                         syncMessage = nil
                         let url = settings.hubURL
@@ -782,9 +843,9 @@ struct RoastDetailView: View {
                         Task {
                             do {
                                 try await HubSync.upload(record, baseURL: url, token: token)
-                                syncMessage = "已同步到云端 Hub，现在可以直接在 Gemini 里让它读取这锅分析。"
+                                syncMessage = "已上传至 Coffee Hub"
                             } catch {
-                                syncMessage = "同步失败：\(error.localizedDescription)"
+                                syncMessage = "上传失败：\(error.localizedDescription)"
                             }
                             isSyncing = false
                         }

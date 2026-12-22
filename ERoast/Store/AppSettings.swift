@@ -179,7 +179,7 @@ final class AppSettings: ObservableObject {
         } else {
             hubToken = ""
         }
-        hubAutoSync = defaults.object(forKey: Key.hubAutoSync) as? Bool ?? true
+        hubAutoSync = defaults.object(forKey: Key.hubAutoSync) as? Bool ?? false
         liveActivityEnabled = defaults.object(forKey: Key.liveActivityEnabled) as? Bool ?? true
         if let data = defaults.data(forKey: Key.pidPresets),
            let decoded = try? JSONDecoder().decode([PIDPreset].self, from: data) {

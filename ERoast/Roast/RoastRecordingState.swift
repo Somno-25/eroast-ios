@@ -32,6 +32,8 @@ struct RoastRecordingState {
                 startedAt: startedAt,
                 deviceName: deviceName,
                 beanName: matched?.beanName ?? (curveName ?? ""),
+                greenBeanId: matched?.greenBeanId,
+                greenBeanName: matched?.greenBeanName,
                 weightInGrams: matched?.weightInGrams,
                 weightOutGrams: matched?.weightOutGrams,
                 note: matched?.note ?? "",

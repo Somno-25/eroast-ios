@@ -55,6 +55,8 @@ struct RoastRecord: Codable, Equatable, Identifiable {
     var startedAt: Date
     var deviceName: String
     var beanName: String
+    var greenBeanId: String?
+    var greenBeanName: String?
     var weightInGrams: Double?
     var weightOutGrams: Double?
     var note: String
@@ -67,6 +69,8 @@ struct RoastRecord: Codable, Equatable, Identifiable {
          startedAt: Date,
          deviceName: String,
          beanName: String = "",
+         greenBeanId: String? = nil,
+         greenBeanName: String? = nil,
          weightInGrams: Double? = nil,
          weightOutGrams: Double? = nil,
          note: String = "",
@@ -77,12 +81,19 @@ struct RoastRecord: Codable, Equatable, Identifiable {
         self.startedAt = startedAt
         self.deviceName = deviceName
         self.beanName = beanName
+        self.greenBeanId = greenBeanId
+        self.greenBeanName = greenBeanName
         self.weightInGrams = weightInGrams
         self.weightOutGrams = weightOutGrams
         self.note = note
         self.samples = samples
         self.events = events
         self.finished = finished
+    }
+
+    /// 确认有效锅次（≥ 4 分钟且已填生/熟豆重），防止误触短测试污染云端 Hub
+    var isReadyForHubUpload: Bool {
+        durationSeconds >= 240 && weightInGrams != nil && weightOutGrams != nil
     }
 
     // MARK: - 统计

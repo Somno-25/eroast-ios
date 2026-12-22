@@ -109,6 +109,39 @@ enum HubSync {
         }
     }
 
+    struct HubGreenBean: Codable, Equatable, Identifiable {
+        let id: String
+        let name: String
+        let origin: String?
+        let process: String?
+        let variety: String?
+        let remainingGrams: Double?
+        let notes: String?
+    }
+
+    private struct BeansResponse: Decodable {
+        let beans: [HubGreenBean]
+    }
+
+    /// 拉取 brew-guide 同步到 Coffee Hub 的生豆库存
+    static func fetchGreenBeans(baseURL: String, token: String) async throws -> [HubGreenBean] {
+        let url = try endpointURL(baseURL: baseURL, path: "/api/beans?state=green&active=1", token: token)
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 15
+        let trimmedToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedToken.isEmpty {
+            request.setValue("Bearer \(trimmedToken)", forHTTPHeaderField: "Authorization")
+        }
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse else { return [] }
+        if http.statusCode == 401 { throw SyncError.unauthorized }
+        guard (200...299).contains(http.statusCode) else {
+            let body = String(data: data, encoding: .utf8) ?? ""
+            throw SyncError.server(http.statusCode, String(body.prefix(120)))
+        }
+        return try JSONDecoder().decode(BeansResponse.self, from: data).beans
+    }
+
     private struct CurvesResponse: Decodable {
         let curves: [RoastCurve]
     }
@@ -143,6 +176,9 @@ enum HubSync {
     static func markdownSummary(for record: RoastRecord, intervalSeconds: Int = 30) -> String {
         var lines: [String] = []
         lines.append("# 烘豆记录：\(record.beanName.isEmpty ? "未命名" : record.beanName)")
+        if let gb = record.greenBeanName, !gb.isEmpty {
+            lines.append("- 来源生豆：\(gb)")
+        }
         lines.append("- 设备：\(record.deviceName.isEmpty ? "E-Meter" : record.deviceName)（全热风烘豆机）")
         lines.append("- 时间：\(Format.dateTime(record.startedAt))")
         lines.append("- 总时长：\(Format.clock(record.durationSeconds))")

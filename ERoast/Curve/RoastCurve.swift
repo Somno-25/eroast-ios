@@ -40,6 +40,7 @@ struct RoastCurve: Codable, Equatable, Identifiable {
     var name: String
     var createdAt: Date
     var beanName: String
+    var greenBeanId: String?
     var temperatures: [Double]
     var markers: [Marker]
     var controlPoints: [ControlPoint]?
@@ -50,6 +51,7 @@ struct RoastCurve: Codable, Equatable, Identifiable {
          name: String,
          createdAt: Date = Date(),
          beanName: String = "",
+         greenBeanId: String? = nil,
          temperatures: [Double],
          markers: [Marker] = [],
          controlPoints: [ControlPoint]? = nil,
@@ -59,6 +61,7 @@ struct RoastCurve: Codable, Equatable, Identifiable {
         self.name = name
         self.createdAt = createdAt
         self.beanName = beanName
+        self.greenBeanId = greenBeanId
         self.temperatures = temperatures
         self.markers = markers
         self.controlPoints = controlPoints
@@ -99,6 +102,7 @@ struct RoastCurve: Codable, Equatable, Identifiable {
             name: record.beanName.isEmpty ? "记录 \(Format.day(record.startedAt))" : record.beanName,
             createdAt: Date(),
             beanName: record.beanName,
+            greenBeanId: record.greenBeanId,
             temperatures: temperatures,
             markers: record.events.filter { $0.second >= 0 }.map { Marker(second: $0.second, label: $0.kind.label) }
         )

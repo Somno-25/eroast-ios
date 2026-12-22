@@ -166,4 +166,99 @@ final class RoastRecordTests: XCTestCase {
         let decoded = try JSONDecoder().decode([PIDPreset].self, from: data)
         XCTAssertEqual(decoded, [preset])
     }
+
+    func testIsReadyForHubUploadRequiresMinimumDurationAndBothWeights() {
+        // 不足 240 秒（即便已填生/熟豆重）不允许自动上传
+        var shortRecord = record(seconds: 239)
+        shortRecord.weightInGrams = 100
+        shortRecord.weightOutGrams = 85
+        XCTAssertFalse(shortRecord.isReadyForHubUpload)
+
+        // 达到 240 秒但缺少生豆重或熟豆重
+        var missingWeights = record(seconds: 240)
+        XCTAssertFalse(missingWeights.isReadyForHubUpload)
+
+        missingWeights.weightInGrams = 100
+        XCTAssertFalse(missingWeights.isReadyForHubUpload)
+
+        missingWeights.weightInGrams = nil
+        missingWeights.weightOutGrams = 85
+        XCTAssertFalse(missingWeights.isReadyForHubUpload)
+
+        // 恰好 240 秒且生/熟豆重齐全 -> 允许上传
+        var readyAtBoundary = record(seconds: 240)
+        readyAtBoundary.weightInGrams = 100
+        readyAtBoundary.weightOutGrams = 85.5
+        XCTAssertTrue(readyAtBoundary.isReadyForHubUpload)
+
+        // 正常完整锅次（600 秒 + 生/熟豆重齐全）-> 允许上传
+        var fullRoast = record(seconds: 600)
+        fullRoast.weightInGrams = 120
+        fullRoast.weightOutGrams = 102
+        XCTAssertTrue(fullRoast.isReadyForHubUpload)
+    }
+
+    func testBackwardCompatibleJSONDecodingAndGreenBeanRoundTrip() throws {
+        // 1. 旧版 RoastRecord JSON（无 greenBeanId / greenBeanName）零迁移解码
+        let legacyRecordJSON = """
+        {
+          "id": "11111111-2222-3333-4444-555555555555",
+          "startedAt": 700000000,
+          "deviceName": "E-Meter230 BLE",
+          "beanName": "耶加雪菲 水洗",
+          "weightInGrams": 100,
+          "weightOutGrams": 86,
+          "note": "旧格式记录",
+          "samples": [
+            { "second": 0, "beanTemp": 150.0 },
+            { "second": 240, "beanTemp": 195.5 }
+          ],
+          "events": [],
+          "finished": true
+        }
+        """
+        let decodedLegacyRecord = try JSONDecoder().decode(RoastRecord.self, from: Data(legacyRecordJSON.utf8))
+        XCTAssertEqual(decodedLegacyRecord.beanName, "耶加雪菲 水洗")
+        XCTAssertNil(decodedLegacyRecord.greenBeanId)
+        XCTAssertNil(decodedLegacyRecord.greenBeanName)
+        XCTAssertTrue(decodedLegacyRecord.isReadyForHubUpload)
+
+        // 2. 带 greenBeanId / greenBeanName 的 RoastRecord 编解码往返，并传递到 RoastCurve.from(record:)
+        var boundRecord = record(seconds: 300)
+        boundRecord.beanName = "瑰夏 日晒"
+        boundRecord.greenBeanId = "gb-panama-01"
+        boundRecord.greenBeanName = "巴拿马 翡翠庄园 瑰夏"
+        boundRecord.weightInGrams = 100
+        boundRecord.weightOutGrams = 85
+
+        let encodedRecord = try JSONEncoder().encode(boundRecord)
+        let decodedRecord = try JSONDecoder().decode(RoastRecord.self, from: encodedRecord)
+        XCTAssertEqual(decodedRecord, boundRecord)
+        XCTAssertEqual(decodedRecord.greenBeanId, "gb-panama-01")
+        XCTAssertEqual(decodedRecord.greenBeanName, "巴拿马 翡翠庄园 瑰夏")
+
+        let generatedCurve = RoastCurve.from(record: decodedRecord)
+        XCTAssertEqual(generatedCurve.greenBeanId, "gb-panama-01")
+
+        // 3. 旧版 RoastCurve JSON（无 greenBeanId）零迁移解码
+        let legacyCurveJSON = """
+        {
+          "id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "name": "老曲线",
+          "createdAt": 700000000,
+          "beanName": "巴西 喜拉多",
+          "temperatures": [150.0, 151.0, 152.0],
+          "markers": []
+        }
+        """
+        let decodedLegacyCurve = try JSONDecoder().decode(RoastCurve.self, from: Data(legacyCurveJSON.utf8))
+        XCTAssertEqual(decodedLegacyCurve.name, "老曲线")
+        XCTAssertNil(decodedLegacyCurve.greenBeanId)
+
+        // 4. 带 greenBeanId 的 RoastCurve 编解码往返
+        let encodedCurve = try JSONEncoder().encode(generatedCurve)
+        let decodedCurve = try JSONDecoder().decode(RoastCurve.self, from: encodedCurve)
+        XCTAssertEqual(decodedCurve, generatedCurve)
+        XCTAssertEqual(decodedCurve.greenBeanId, "gb-panama-01")
+    }
 }
