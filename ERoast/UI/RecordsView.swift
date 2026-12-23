@@ -262,7 +262,6 @@ struct RoastDetailView: View {
     @State private var saveTask: Task<Void, Never>?
     @State private var syncMessage: String?
     @State private var isSyncing = false
-    @State private var copiedForGemini = false
     @State private var greenBeans: [HubSync.HubGreenBean] = []
     @State private var loadingGreenBeans = false
     @State private var weightInText = ""
@@ -819,36 +818,26 @@ struct RoastDetailView: View {
     private func aiSection(_ record: RoastRecord) -> some View {
         let hasHub = !settings.hubURL.trimmingCharacters(in: .whitespaces).isEmpty
         return VStack(alignment: .leading, spacing: 10) {
-            SectionTitle(title: "AI 复盘")
-            HStack(spacing: 10) {
-                CapsuleButton(copiedForGemini ? "已复制报告" : "复制给 Gemini", style: .secondary) {
-                    Platform.copyToPasteboard(HubSync.markdownSummary(for: record))
-                    copiedForGemini = true
-                    Task {
-                        try? await Task.sleep(for: .seconds(2))
-                        copiedForGemini = false
+            SectionTitle(title: "云端同步")
+            if hasHub {
+                let canUpload = record.weightInGrams != nil && record.weightOutGrams != nil
+                CapsuleButton(isSyncing ? "上传中…" : "确认并上传 Hub", style: .primary, enabled: !isSyncing) {
+                    guard canUpload else {
+                        syncMessage = "请先填写生豆重量与熟豆重量（并选择来源生豆）后再上传。"
+                        return
                     }
-                }
-                if hasHub {
-                    let canUpload = record.weightInGrams != nil && record.weightOutGrams != nil
-                    CapsuleButton(isSyncing ? "上传中…" : "确认并上传 Hub", style: .primary, enabled: !isSyncing) {
-                        guard canUpload else {
-                            syncMessage = "请先填写生豆重量与熟豆重量（并选择来源生豆）后再上传。"
-                            return
+                    isSyncing = true
+                    syncMessage = nil
+                    let url = settings.hubURL
+                    let token = settings.hubToken
+                    Task {
+                        do {
+                            try await HubSync.upload(record, baseURL: url, token: token)
+                            syncMessage = "已上传至 Coffee Hub"
+                        } catch {
+                            syncMessage = "上传失败：\(error.localizedDescription)"
                         }
-                        isSyncing = true
-                        syncMessage = nil
-                        let url = settings.hubURL
-                        let token = settings.hubToken
-                        Task {
-                            do {
-                                try await HubSync.upload(record, baseURL: url, token: token)
-                                syncMessage = "已上传至 Coffee Hub"
-                            } catch {
-                                syncMessage = "上传失败：\(error.localizedDescription)"
-                            }
-                            isSyncing = false
-                        }
+                        isSyncing = false
                     }
                 }
             }
@@ -858,7 +847,7 @@ struct RoastDetailView: View {
                     .foregroundStyle(Theme.fg2)
                     .fixedSize(horizontal: false, vertical: true)
             } else if !hasHub {
-                Text("在「设置 → AI 数据联动」填好 Cloudflare Hub 地址后，可以直接同步给 Gemini 网页端 MCP。")
+                Text("在「设置 → AI 数据联动」配置 Coffee Hub 后即可上传记录。")
                     .font(Theme.text(12))
                     .foregroundStyle(Theme.fg3)
             }
