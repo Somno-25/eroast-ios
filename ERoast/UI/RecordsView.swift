@@ -15,7 +15,8 @@ struct RecordsView: View {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return roasts.roasts }
         return roasts.roasts.filter {
-            $0.beanName.localizedCaseInsensitiveContains(query)
+            $0.displayBeanName.localizedCaseInsensitiveContains(query)
+                || $0.beanName.localizedCaseInsensitiveContains(query)
                 || $0.note.localizedCaseInsensitiveContains(query)
                 || $0.deviceName.localizedCaseInsensitiveContains(query)
         }
@@ -194,7 +195,7 @@ struct RecordsView: View {
     private func row(_ record: RoastRecord) -> some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(alignment: .firstTextBaseline) {
-                Text(record.beanName.isEmpty ? "未命名" : record.beanName)
+                Text(record.displayBeanName.isEmpty ? "未命名" : record.displayBeanName)
                     .font(Theme.text(15, .medium))
                     .foregroundStyle(Theme.fg)
                     .lineLimit(1)
@@ -330,12 +331,14 @@ struct RoastDetailView: View {
             .erSheetChrome()
         }
         .task {
-            guard record == nil else { return }
-            if let loaded = roasts.item(with: recordID) {
+            if record == nil, let loaded = roasts.item(with: recordID) {
                 record = loaded
                 weightInText = Self.formatWeight(loaded.weightInGrams)
                 weightOutText = Self.formatWeight(loaded.weightOutGrams)
                 exportURLs = exportLinks(for: loaded)
+            }
+            if greenBeans.isEmpty, !settings.hubURL.trimmingCharacters(in: .whitespaces).isEmpty {
+                await fetchGreenBeans()
             }
         }
         .onChange(of: record) { _, newRecord in
@@ -360,16 +363,23 @@ struct RoastDetailView: View {
 
     /// 仅把用户可编辑字段合并回最新记录，避免烘豆进行中在详情页编辑时把新采样的曲线/事件回滚成旧快照。
     private func saveEditableMetadata(from edited: RoastRecord) {
-        guard var latest = roasts.item(with: recordID) else { return }
-        latest.beanName = edited.beanName
-        latest.weightInGrams = edited.weightInGrams
-        latest.weightOutGrams = edited.weightOutGrams
-        latest.note = edited.note
-        if eventsModified && !isLiveActiveRecord {
-            latest.events = edited.events
+        guard let latest = roasts.item(with: recordID) else { return }
+        let merged = latest.mergingEditableMetadata(from: edited, includeEvents: eventsModified && !isLiveActiveRecord)
+        roasts.upsert(merged)
+        exportURLs = exportLinks(for: merged)
+    }
+
+    private func fetchGreenBeans() async {
+        let url = settings.hubURL.trimmingCharacters(in: .whitespaces)
+        guard !url.isEmpty, !loadingGreenBeans else { return }
+        loadingGreenBeans = true
+        let token = settings.hubToken
+        do {
+            greenBeans = try await HubSync.fetchGreenBeans(baseURL: url, token: token)
+        } catch {
+            syncMessage = error.localizedDescription
         }
-        roasts.upsert(latest)
-        exportURLs = exportLinks(for: latest)
+        loadingGreenBeans = false
     }
 
     private func content(_ record: RoastRecord) -> some View {
@@ -671,57 +681,48 @@ struct RoastDetailView: View {
                         Menu {
                             ForEach(greenBeans) { gb in
                                 Button(gb.name) {
-                                    update {
+                                    update(immediate: true) {
                                         $0.greenBeanId = gb.id
                                         $0.greenBeanName = gb.name
-                                        if $0.beanName.isEmpty { $0.beanName = gb.name }
+                                        $0.beanName = gb.name
                                     }
                                 }
                             }
-                            if record.greenBeanId != nil {
+                            if record.greenBeanId != nil || !record.displayBeanName.isEmpty {
                                 Divider()
                                 Button("清除绑定", role: .destructive) {
-                                    update {
+                                    update(immediate: true) {
                                         $0.greenBeanId = nil
                                         $0.greenBeanName = nil
+                                        $0.beanName = ""
                                     }
                                 }
                             }
                         } label: {
-                            Text(record.greenBeanName?.isEmpty == false ? record.greenBeanName! : "选择生豆")
-                                .font(Theme.text(13))
-                                .foregroundStyle(record.greenBeanId != nil ? Theme.fg : Theme.fg3)
-                                .lineLimit(1)
+                            HStack(spacing: 4) {
+                                Text(record.displayBeanName.isEmpty ? "选择生豆" : record.displayBeanName)
+                                    .font(Theme.text(14))
+                                    .foregroundStyle(record.displayBeanName.isEmpty ? Theme.fg3 : Theme.fg)
+                                    .lineLimit(1)
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(Theme.fg3)
+                            }
                         }
                     } else {
-                        Text(record.greenBeanName?.isEmpty == false ? record.greenBeanName! : "未绑定")
-                            .font(Theme.text(13))
-                            .foregroundStyle(Theme.fg3)
+                        Text(record.displayBeanName.isEmpty ? "未绑定" : record.displayBeanName)
+                            .font(Theme.text(14))
+                            .foregroundStyle(record.displayBeanName.isEmpty ? Theme.fg3 : Theme.fg)
                             .lineLimit(1)
                     }
-                    Button(loadingGreenBeans ? "…" : "拉取") {
-                        loadingGreenBeans = true
-                        let url = settings.hubURL
-                        let token = settings.hubToken
-                        Task {
-                            do {
-                                greenBeans = try await HubSync.fetchGreenBeans(baseURL: url, token: token)
-                            } catch {
-                                syncMessage = error.localizedDescription
-                            }
-                            loadingGreenBeans = false
-                        }
+                    Button(loadingGreenBeans ? "…" : (greenBeans.isEmpty ? "拉取" : "刷新")) {
+                        Task { await fetchGreenBeans() }
                     }
                     .font(Theme.text(12, .medium))
                     .foregroundStyle(Theme.accent)
                     .buttonStyle(.plain)
                     .disabled(loadingGreenBeans || settings.hubURL.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
-            }
-            Hairline()
-            fieldRow("豆名") {
-                TextField("未命名", text: beanName)
-                    .multilineTextAlignment(.trailing)
             }
             Hairline()
             fieldRow("生豆重量") {
@@ -776,17 +777,15 @@ struct RoastDetailView: View {
     }
 
     /// 改这一锅的某个字段。只有它还在列表里时才写回，避免把已删除的记录又存回来。
-    private func update(_ change: (inout RoastRecord) -> Void) {
+    private func update(immediate: Bool = false, _ change: (inout RoastRecord) -> Void) {
         guard var updated = record, roasts.item(with: recordID) != nil else { return }
         change(&updated)
         record = updated
-    }
-
-    private var beanName: Binding<String> {
-        Binding(
-            get: { record?.beanName ?? "" },
-            set: { value in update { $0.beanName = value } }
-        )
+        if immediate {
+            saveTask?.cancel()
+            saveTask = nil
+            saveEditableMetadata(from: updated)
+        }
     }
 
     private static func formatWeight(_ value: Double?) -> String {
@@ -809,7 +808,7 @@ struct RoastDetailView: View {
     }
 
     private var title: String {
-        if let name = record?.beanName, !name.isEmpty { return name }
+        if let name = record?.displayBeanName, !name.isEmpty { return name }
         return "记录"
     }
 

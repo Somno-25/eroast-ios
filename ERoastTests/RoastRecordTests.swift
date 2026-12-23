@@ -261,4 +261,35 @@ final class RoastRecordTests: XCTestCase {
         XCTAssertEqual(decodedCurve, generatedCurve)
         XCTAssertEqual(decodedCurve.greenBeanId, "gb-panama-01")
     }
+
+    func testMergingEditableMetadataPreservesGreenBeanAndLiveSamples() {
+        let live = RoastRecord(
+            startedAt: Date(timeIntervalSince1970: 1_700_000_000),
+            deviceName: "E-Meter230",
+            beanName: "旧名称",
+            samples: [
+                RoastSample(second: 0, beanTemp: 170),
+                RoastSample(second: 60, beanTemp: 185),
+                RoastSample(second: 120, beanTemp: 200)
+            ]
+        )
+        var edited = live
+        edited.samples = [RoastSample(second: 0, beanTemp: 170)]
+        edited.greenBeanId = "gb-kenya-13"
+        edited.greenBeanName = "肯尼亚 柏拉 AA+"
+        edited.beanName = "肯尼亚 柏拉 AA+"
+        edited.weightInGrams = 120
+        edited.weightOutGrams = 104
+        edited.note = "香气明显"
+
+        let merged = live.mergingEditableMetadata(from: edited)
+        XCTAssertEqual(merged.greenBeanId, "gb-kenya-13")
+        XCTAssertEqual(merged.greenBeanName, "肯尼亚 柏拉 AA+")
+        XCTAssertEqual(merged.displayBeanName, "肯尼亚 柏拉 AA+")
+        XCTAssertEqual(merged.beanName, "肯尼亚 柏拉 AA+")
+        XCTAssertEqual(merged.weightInGrams, 120)
+        XCTAssertEqual(merged.weightOutGrams, 104)
+        XCTAssertEqual(merged.note, "香气明显")
+        XCTAssertEqual(merged.samples.count, 3)
+    }
 }

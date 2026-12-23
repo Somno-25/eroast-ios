@@ -96,6 +96,27 @@ struct RoastRecord: Codable, Equatable, Identifiable {
         durationSeconds >= 240 && weightInGrams != nil && weightOutGrams != nil
     }
 
+    /// 优先显示绑定的来源生豆名，兼容旧记录的 beanName
+    var displayBeanName: String {
+        if let gb = greenBeanName, !gb.isEmpty { return gb }
+        return beanName
+    }
+
+    /// 仅合并用户可编辑元数据（含来源生豆），避免编辑期间覆盖实时采样曲线
+    func mergingEditableMetadata(from edited: RoastRecord, includeEvents: Bool = false) -> RoastRecord {
+        var copy = self
+        copy.greenBeanId = edited.greenBeanId
+        copy.greenBeanName = edited.greenBeanName
+        copy.beanName = edited.beanName
+        copy.weightInGrams = edited.weightInGrams
+        copy.weightOutGrams = edited.weightOutGrams
+        copy.note = edited.note
+        if includeEvents {
+            copy.events = edited.events
+        }
+        return copy
+    }
+
     // MARK: - 统计
 
     var durationSeconds: Int {
